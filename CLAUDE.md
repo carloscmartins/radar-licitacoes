@@ -1,0 +1,42 @@
+# Radar de Licitações — contexto do projeto
+
+Projeto de portfólio (engenharia de dados + IA): coleta licitações do PNCP, organiza em camadas medalhão,
+responde perguntas sobre editais (RAG) e mostra tudo numa interface web própria.
+
+## Decisões já tomadas
+- Banco: **Supabase (plano free)**, Postgres + pgvector. Cuidado com limite de ~500 MB e pausa por inatividade.
+- Coleta: **GitHub Actions** 3x/dia (`.github/workflows/coleta.yml`) rodando `coletor.py`.
+  Endpoint `/v1/contratacoes/atualizacao` (pega novas + alteradas), modalidades **6, 4 e 8**.
+  O PNCP devolve 429 sem Retry-After: manter as pausas e o backoff do coletor.
+  Volume medido: ~9 mil contratações por dia útil (~20 MB/dia).
+- Retenção: **60 dias** (`aplicar_retencao` no schema, chamada pelo coletor via RPC). Expira por
+  `coalesce(data_encerramento, data_publicacao)`; os agregados vão para `gold_arquivo_uf_modalidade`.
+  O coletor usa o mesmo critério para não regravar o que já expirou.
+- Alertas só para contratações com proposta ainda aberta; sem repetição (`alertas_enviados`).
+- Camadas: `bronze_contratacoes` (JSON cru) → view `silver_contratacoes` → view `gold_resumo_uf_modalidade`.
+- Alertas: bot do Telegram filtrando por palavras-chave (env `PALAVRAS`).
+- Interface: **Streamlit na VPS própria** (4 GB RAM, domínio próprio), atrás do **Caddy** (HTTPS + basic auth),
+  via Docker Compose. Lê o banco com o usuário somente leitura `radar_leitura`. Power BI foi descartado.
+- LLM: modelos gratuitos do OpenRouter. Embeddings: sentence-transformers (384 dims).
+
+## Estrutura
+```
+schema.sql          # tabelas e views no Supabase
+coletor.py          # PNCP -> bronze + alertas Telegram
+.github/workflows/coleta.yml
+app/                # Streamlit + Dockerfile + docker-compose + Caddyfile + DEPLOY.md
+```
+
+## Regras
+- Nunca commitar `.env` nem chaves. `service_role` só no coletor / secrets do GitHub; na VPS só `radar_leitura`.
+- API do PNCP: conferir parâmetros no Swagger https://pncp.gov.br/api/consulta/swagger-ui/index.html
+  (spec em `/api/consulta/v3/api-docs`). Datas vêm em horário de Brasília **sem fuso**.
+  PDFs dos editais ficam na API principal: `/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{seq}/arquivos`.
+- RLS ligado em todas as tabelas; o `radar_leitura` só lê por causa das policies do passo 1 do DEPLOY.md.
+
+## Status / próximos passos
+- [ ] Semana 1: coleta rodando no Supabase + GitHub Actions + Telegram
+- [ ] Deploy da interface na VPS (seguir app/DEPLOY.md)
+- [ ] Semana 2: PDFs dos editais → chunks → embeddings (`edital_chunks`) → RAG na aba "Pergunte ao edital"
+- [ ] Servidor MCP com `buscar_licitacoes` e `perguntar_edital`
+- [ ] README com diagrama da arquitetura

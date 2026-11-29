@@ -1,0 +1,21 @@
+services:
+  radar:
+    build: .
+    restart: unless-stopped
+    env_file: .env            # contém DATABASE_URL
+    expose: ["8501"]          # não publica a porta: só o Caddy acessa
+    mem_limit: 1g
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # certificados HTTPS
+      - caddy_config:/config
+    depends_on: [radar]
+
+volumes:
+  caddy_data:
+  caddy_config:

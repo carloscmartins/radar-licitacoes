@@ -1,0 +1,24 @@
+name: coleta-pncp
+on:
+  schedule:
+    - cron: "17 10,16,22 * * *"   # 3x ao dia (UTC) -> 7h, 13h, 19h em Brasília
+  workflow_dispatch:              # botão para rodar manualmente
+concurrency:                      # uma coleta por vez (cada uma leva minutos por causa do 429 do PNCP)
+  group: coleta-pncp
+  cancel-in-progress: false
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install requests
+      - run: python coletor.py --dias 1 --modalidade 6 4 8
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PALAVRAS: "power bi,ciência de dados,software,consultoria"

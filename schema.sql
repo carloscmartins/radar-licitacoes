@@ -1,0 +1,120 @@
+-- Radar de Licitações — schema medalhão no Supabase (rodar no SQL Editor)
+create extension if not exists vector;
+
+-- BRONZE: JSON cru, como veio da API
+create table if not exists bronze_contratacoes (
+  numero_controle_pncp text primary key,
+  payload jsonb not null,
+  coletado_em timestamptz default now()
+);
+
+-- SILVER: colunas tipadas e limpas
+create or replace view silver_contratacoes as
+select
+  numero_controle_pncp,
+  payload->'orgaoEntidade'->>'cnpj'               as orgao_cnpj,
+  payload->'orgaoEntidade'->>'razaoSocial'        as orgao_nome,
+  payload->'unidadeOrgao'->>'ufSigla'             as uf,
+  payload->'unidadeOrgao'->>'municipioNome'       as municipio,
+  payload->>'modalidadeNome'                      as modalidade,
+  payload->>'objetoCompra'                        as objeto,
+  (payload->>'valorTotalEstimado')::numeric       as valor_estimado,
+  (payload->>'anoCompra')::int                    as ano_compra,
+  (payload->>'sequencialCompra')::int             as sequencial_compra,
+  -- o PNCP manda horário de Brasília sem fuso; sem o "at time zone" o Postgres leria como UTC
+  (payload->>'dataPublicacaoPncp')::timestamp at time zone 'America/Sao_Paulo'       as data_publicacao,
+  (payload->>'dataEncerramentoProposta')::timestamp at time zone 'America/Sao_Paulo' as data_encerramento,
+  payload->>'situacaoCompraNome'                  as situacao,
+  coletado_em
+from bronze_contratacoes;
+
+-- GOLD (arquivo): agregados das contratações que a retenção já apagou da bronze.
+-- Sem isso, o histórico semanal sumiria junto com as linhas expiradas.
+create table if not exists gold_arquivo_uf_modalidade (
+  uf text,
+  modalidade text,
+  semana timestamptz,
+  qtd bigint not null,
+  valor_total numeric,
+  unique nulls not distinct (uf, modalidade, semana)   -- Postgres 15+
+);
+
+-- GOLD: agregados prontos para a interface = o que ainda está na bronze + o arquivo
+create or replace view gold_resumo_uf_modalidade as
+select uf, modalidade, semana, sum(qtd)::bigint as qtd, sum(valor_total) as valor_total
+from (
+  select uf, modalidade, date_trunc('week', data_publicacao) as semana,
+         count(*) as qtd, sum(valor_estimado) as valor_total
+  from silver_contratacoes
+  group by 1, 2, 3
+  union all
+  select uf, modalidade, semana, qtd, valor_total from gold_arquivo_uf_modalidade
+) t
+group by 1, 2, 3;
+
+-- RAG: trechos de editais + embeddings (somem junto com a contratação na retenção)
+create table if not exists edital_chunks (
+  id bigserial primary key,
+  numero_controle_pncp text references bronze_contratacoes on delete cascade,
+  trecho text,
+  embedding vector(384)   -- 384 = all-MiniLM-L6-v2 / multilingual-e5-small
+);
+
+-- Controle de alertas já enviados ao Telegram
+create table if not exists alertas_enviados (
+  numero_controle_pncp text primary key,
+  enviado_em timestamptz default now()
+);
+
+-- RETENÇÃO: o plano free tem ~500 MB e a coleta traz ~9 mil contratações por dia útil.
+-- Expira o que encerrou (ou, sem data de encerramento, foi publicado) há mais de `dias` dias:
+-- soma no arquivo da gold e apaga da bronze. O coletor chama via RPC depois de cada gravação
+-- e usa o mesmo critério para não regravar contratações já expiradas.
+create or replace function aplicar_retencao(dias int default 60)
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  apagadas int;
+begin
+  create temp table expirados on commit drop as
+  select numero_controle_pncp, uf, modalidade,
+         date_trunc('week', data_publicacao) as semana, valor_estimado
+  from silver_contratacoes
+  where coalesce(data_encerramento, data_publicacao) < now() - make_interval(days => dias);
+
+  insert into gold_arquivo_uf_modalidade as g (uf, modalidade, semana, qtd, valor_total)
+  select uf, modalidade, semana, count(*), sum(valor_estimado)
+  from expirados
+  group by 1, 2, 3
+  on conflict (uf, modalidade, semana) do update
+    set qtd = g.qtd + excluded.qtd,
+        valor_total = coalesce(g.valor_total, 0) + coalesce(excluded.valor_total, 0);
+
+  delete from bronze_contratacoes b using expirados e
+  where b.numero_controle_pncp = e.numero_controle_pncp;
+  get diagnostics apagadas = row_count;
+
+  delete from alertas_enviados a using expirados e
+  where a.numero_controle_pncp = e.numero_controle_pncp;
+
+  return apagadas;
+end
+$$;
+-- o Supabase dá EXECUTE para anon/authenticated por padrão; só o coletor (service_role) pode apagar
+revoke execute on function aplicar_retencao(int) from public, anon, authenticated;
+grant execute on function aplicar_retencao(int) to service_role;
+
+-- Segurança: o Supabase expõe o schema public pela API REST com a chave anon.
+-- RLS ligado e sem policy para anon = a API pública não lê nem escreve nada.
+-- A service_role (coletor) ignora RLS. As policies de leitura do radar_leitura ficam no
+-- passo 1 do app/DEPLOY.md, porque o papel precisa existir antes.
+alter table bronze_contratacoes        enable row level security;
+alter table gold_arquivo_uf_modalidade enable row level security;
+alter table edital_chunks              enable row level security;
+alter table alertas_enviados           enable row level security;
+-- views rodam com as permissões (e a RLS) de quem consulta, não do dono (Postgres 15+)
+alter view silver_contratacoes       set (security_invoker = true);
+alter view gold_resumo_uf_modalidade set (security_invoker = true);

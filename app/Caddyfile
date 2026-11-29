@@ -1,0 +1,9 @@
+# Troque radar.seudominio.com.br pelo seu subdomínio
+# e cole o hash gerado no passo 5 do DEPLOY.md no lugar de COLE_O_HASH_AQUI
+radar.seudominio.com.br {
+	basic_auth {
+		carlos COLE_O_HASH_AQUI
+	}
+	reverse_proxy radar:8501
+	encode gzip
+}
