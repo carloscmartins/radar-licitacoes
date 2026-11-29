@@ -107,6 +107,15 @@ $$;
 revoke execute on function aplicar_retencao(int) from public, anon, authenticated;
 grant execute on function aplicar_retencao(int) to service_role;
 
+-- Permissões explícitas: o projeto é criado SEM "Grant API access to new tables automatically",
+-- então ninguém (nem a service_role) acessa tabela pela API sem GRANT. anon e authenticated ficam sem nada.
+grant usage on schema public to service_role;
+grant select, insert, update on bronze_contratacoes to service_role;
+grant select, insert         on alertas_enviados    to service_role;
+grant select, insert, update, delete on edital_chunks to service_role;   -- RAG (semana 2)
+grant usage on sequence edital_chunks_id_seq to service_role;
+grant select on silver_contratacoes, gold_resumo_uf_modalidade, gold_arquivo_uf_modalidade to service_role;
+
 -- Segurança: o Supabase expõe o schema public pela API REST com a chave anon.
 -- RLS ligado e sem policy para anon = a API pública não lê nem escreve nada.
 -- A service_role (coletor) ignora RLS. As policies de leitura do radar_leitura ficam no
