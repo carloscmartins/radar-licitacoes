@@ -1,7 +1,10 @@
 name: coleta-pncp
 on:
   schedule:
-    - cron: "17 10,16,22 * * *"   # 3x ao dia (UTC) -> 7h, 13h, 19h em Brasília
+    # 3x ao dia (UTC). O PNCP filtra por dia, então só a primeira execução busca ontem + hoje
+    # (pega o que mudou depois das 19h de ontem); as outras buscam só hoje. Metade do volume.
+    - cron: "17 10 * * *"         # 7h em Brasília  -> --dias 1
+    - cron: "17 16,22 * * *"      # 13h e 19h       -> --dias 0
   workflow_dispatch:              # botão para rodar manualmente
     inputs:
       carga_inicial:
@@ -14,7 +17,7 @@ concurrency:                      # uma coleta por vez (cada uma leva minutos po
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 180           # coleta normal: ~5-15 min; carga inicial: ~60-90 min (429 do PNCP)
+    timeout-minutes: 180           # coleta normal: ~5-30 min; carga inicial: ~60-90 min (429 do PNCP)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,11 +26,14 @@ jobs:
       - run: |
           if [ "$CARGA_INICIAL" = "true" ]; then
             python coletor.py --carga-inicial --modalidade 6 4 8
-          else
+          elif [ "$AGENDA" = "17 16,22 * * *" ]; then
+            python coletor.py --dias 0 --modalidade 6 4 8
+          else                      # 7h e execução manual
             python coletor.py --dias 1 --modalidade 6 4 8
           fi
         env:
           CARGA_INICIAL: ${{ inputs.carga_inicial }}   # vazio nas execuções agendadas
+          AGENDA: ${{ github.event.schedule }}         # o cron que disparou (vazio se manual)
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

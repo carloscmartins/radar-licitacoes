@@ -7,7 +7,10 @@ responde perguntas sobre editais (RAG) e mostra tudo numa interface web própria
 - Banco: **Supabase (plano free)**, Postgres + pgvector. Cuidado com limite de ~500 MB e pausa por inatividade.
 - Coleta: **GitHub Actions** 3x/dia (`.github/workflows/coleta.yml`) rodando `coletor.py`.
   Endpoint `/v1/contratacoes/atualizacao` (pega novas + alteradas), modalidades **6, 4 e 8**.
-  O PNCP devolve 429 sem Retry-After: manter as pausas e o backoff do coletor.
+  O PNCP devolve 429 sem Retry-After: manter as pausas e o backoff do coletor (~3-10 s por página).
+  Janela: execução das 7h usa `--dias 1` (ontem + hoje); 13h e 19h usam `--dias 0` (só hoje), para
+  economizar minutos do Actions (repo privado = 2.000 min/mês; público = ilimitado).
+  Carga inicial (uma vez, botão no workflow): `--carga-inicial` via `/contratacoes/proposta`, sem alertas.
   Volume medido: ~9 mil contratações por dia útil (~20 MB/dia).
 - Retenção: **60 dias** (`aplicar_retencao` no schema, chamada pelo coletor via RPC). Expira por
   `coalesce(data_encerramento, data_publicacao)`; os agregados vão para `gold_arquivo_uf_modalidade`.
