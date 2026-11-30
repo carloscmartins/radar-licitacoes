@@ -1,0 +1,9 @@
+# Modelo. Na VPS: cp Caddyfile.example Caddyfile  (o Caddyfile fica fora do git, como o .env)
+# Troque COLE_O_HASH_AQUI pelo hash do passo 5 do DEPLOY.md
+radarlicita.nordicusbot.com.br {
+	basic_auth {
+		carlos COLE_O_HASH_AQUI
+	}
+	reverse_proxy radar:8501
+	encode gzip
+}
