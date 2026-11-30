@@ -13,6 +13,9 @@ responde perguntas sobre editais (RAG) e mostra tudo numa interface web própria
   `coalesce(data_encerramento, data_publicacao)`; os agregados vão para `gold_arquivo_uf_modalidade`.
   O coletor usa o mesmo critério para não regravar o que já expirou.
 - Alertas só para contratações com proposta ainda aberta; sem repetição (`alertas_enviados`).
+  Palavras (env `PALAVRAS` no workflow) focadas em TI/dados, escolhidas por frequência real nos objetos
+  (TI/dados ≈ 3% das contratações abertas; "ciência de dados" não aparece em edital). Busca por palavra
+  inteira, sem acento, aceitando plural com "s" (`padrao_palavras` no coletor).
 - Camadas: `bronze_contratacoes` (JSON cru) → view `silver_contratacoes` → view `gold_resumo_uf_modalidade`.
 - Alertas: bot do Telegram filtrando por palavras-chave (env `PALAVRAS`).
 - Interface: **Streamlit na VPS própria** (4 GB RAM, domínio próprio), atrás do **Caddy** (HTTPS + basic auth),

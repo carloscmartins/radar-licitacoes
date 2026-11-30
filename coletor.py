@@ -6,7 +6,7 @@ Env:  SUPABASE_URL, SUPABASE_KEY (service_role), opcional TELEGRAM_TOKEN, TELEGR
 Doc da API: https://pncp.gov.br/api/consulta/swagger-ui/index.html  (confira nomes de parâmetros lá)
 Modalidades comuns: 6 = Pregão Eletrônico, 8 = Dispensa, 4 = Concorrência Eletrônica
 """
-import argparse, os, sys, time
+import argparse, os, re, sys, time, unicodedata
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import requests
@@ -113,20 +113,37 @@ def aplicar_retencao(dias=RETENCAO_DIAS):
     return r.json()
 
 
-def filtrar(registros, palavras):
+def normalizar(texto):
+    """Minúsculas e sem acento: editais escrevem "ANÁLISE", "analise", "Análise"..."""
+    t = unicodedata.normalize("NFKD", (texto or "").lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def padrao_palavras(env=None):
+    """PALAVRAS (separadas por vírgula) -> regex de palavra inteira, sem acento.
+    Palavra inteira evita falso positivo: "dados" não casa com "cuidados". None se não houver palavras."""
+    palavras = [normalizar(p).strip() for p in (env if env is not None else os.getenv("PALAVRAS", "")).split(",")]
+    # cada palavra aceita plural com "s" ("softwares", "licencas de uso"); espaços múltiplos também
+    termos = [r"\s+".join(re.escape(w) + "s?" for w in p.split()) for p in palavras if p]
+    return re.compile(r"\b(?:" + "|".join(termos) + r")\b") if termos else None
+
+
+def filtrar(registros, padrao):
     """Bate palavra-chave no objeto e só mantém o que ainda aceita proposta."""
+    if padrao is None:
+        return []
     agora = datetime.now(BRT)
     return [x for x in registros
-            if prazo_aberto(x, agora) and any(p in (x.get("objetoCompra") or "").lower() for p in palavras)]
+            if prazo_aberto(x, agora) and padrao.search(normalizar(x.get("objetoCompra")))]
 
 
 def alertar(registros):
     token, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
-    palavras = [p.strip().lower() for p in os.getenv("PALAVRAS", "").split(",") if p.strip()]
-    if not (token and chat and palavras):
+    padrao = padrao_palavras()
+    if not (token and chat and padrao):
         print("alertas desligados (faltam TELEGRAM_TOKEN, TELEGRAM_CHAT_ID ou PALAVRAS)")
         return 0
-    candidatos = {x["numeroControlePNCP"]: x for x in filtrar(registros, palavras)}
+    candidatos = {x["numeroControlePNCP"]: x for x in filtrar(registros, padrao)}
     novos = [x for k, x in candidatos.items() if k not in ja_alertados(candidatos)]
     enviados = 0
     for x in novos:
@@ -162,8 +179,7 @@ if __name__ == "__main__":
     regs = [x for x in regs if not expirado(x, agora)]
     print(f"{antigas} ignoradas por já estarem fora da retenção de {RETENCAO_DIAS} dias")
     if a.dry_run:
-        palavras = [p.strip().lower() for p in os.getenv("PALAVRAS", "").split(",") if p.strip()]
-        for x in filtrar(regs, palavras):
+        for x in filtrar(regs, padrao_palavras()):
             print("---\n" + mensagem(x))
         sys.exit(0)
     if regs:

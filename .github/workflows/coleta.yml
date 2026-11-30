@@ -21,4 +21,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          PALAVRAS: "power bi,ciência de dados,software,consultoria"
+          # palavra inteira, sem diferenciar maiúsculas nem acentos (ver padrao_palavras no coletor.py)
+          PALAVRAS: >-
+            software, tecnologia da informação, business intelligence, power bi,
+            análise de dados, visualização de dados, painel de indicadores, banco de dados,
+            inteligência artificial, computação em nuvem, nuvem, datacenter,
+            segurança da informação, sistema de gestão, licença de uso, gestão documental
