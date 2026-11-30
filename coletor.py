@@ -2,6 +2,7 @@
 
 Uso:  python coletor.py --dias 1 --modalidade 6 4 8
       python coletor.py --dry-run          # só consulta o PNCP, não grava nem alerta
+      python coletor.py --carga-inicial    # uma vez: tudo que está com proposta aberta hoje (sem alertas)
 Env:  SUPABASE_URL, SUPABASE_KEY (service_role), opcional TELEGRAM_TOKEN, TELEGRAM_CHAT_ID, PALAVRAS
 Doc da API: https://pncp.gov.br/api/consulta/swagger-ui/index.html  (confira nomes de parâmetros lá)
 Modalidades comuns: 6 = Pregão Eletrônico, 8 = Dispensa, 4 = Concorrência Eletrônica
@@ -14,6 +15,9 @@ import requests
 # "atualizacao" filtra por dataAtualizacaoGlobal: traz as novas e as alteradas (suspensão, revogação,
 # prorrogação de prazo...). "publicacao" só traria as novas e a bronze ficaria desatualizada.
 API = "https://pncp.gov.br/api/consulta/v1/contratacoes/atualizacao"
+# "proposta" lista o que está com recebimento de propostas aberto, com encerramento até `dataFinal`.
+# Usado só na carga inicial, para trazer o que foi publicado antes de a coleta existir.
+API_PROPOSTA = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
 BRT = ZoneInfo("America/Sao_Paulo")  # o PNCP manda datas em horário de Brasília, sem fuso
 RETENCAO_DIAS = 60                   # o plano free do Supabase tem ~500 MB; ver aplicar_retencao no schema.sql
 
@@ -24,17 +28,14 @@ def supabase():
     return url, {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
 
 
-def buscar(data_ini: str, data_fim: str, modalidade: int):
+def buscar(endpoint: str, params: dict):
     pagina = 1
     while True:
         # a API pública devolve 5xx/timeout de vez em quando e 429 (sem Retry-After) se formos rápidos
         for tentativa in range(5):
             try:
-                r = requests.get(API, params={
-                    "dataInicial": data_ini, "dataFinal": data_fim,
-                    "codigoModalidadeContratacao": modalidade,
-                    "pagina": pagina, "tamanhoPagina": 50,
-                }, timeout=60)
+                r = requests.get(endpoint, params={**params, "pagina": pagina, "tamanhoPagina": 50},
+                                 timeout=60)
                 if r.status_code != 429 and r.status_code < 500:
                     break
             except requests.RequestException:
@@ -46,6 +47,8 @@ def buscar(data_ini: str, data_fim: str, modalidade: int):
         r.raise_for_status()
         corpo = r.json()
         yield from corpo.get("data", [])
+        if pagina % 50 == 0:
+            print(f"  página {pagina}/{corpo.get('totalPaginas')}", flush=True)
         if pagina >= corpo.get("totalPaginas", 1):
             return
         pagina += 1
@@ -137,6 +140,17 @@ def filtrar(registros, padrao):
             if prazo_aberto(x, agora) and padrao.search(normalizar(x.get("objetoCompra")))]
 
 
+def listar(registros, padrao):
+    """Para quando os alertas estão desligados: uma linha por contratação que casa, no log."""
+    achados = sorted(filtrar(registros, padrao), key=lambda x: x.get("dataEncerramentoProposta") or "")
+    print(f"{len(achados)} contratações abertas casam com PALAVRAS (alertas não enviados):")
+    for x in achados:
+        orgao = x.get("orgaoEntidade") or {}
+        print(f"  {(x.get('dataEncerramentoProposta') or '')[:10]} | {(x.get('unidadeOrgao') or {}).get('ufSigla')} | "
+              f"{(x.get('objetoCompra') or '')[:110]} | https://pncp.gov.br/app/editais/"
+              f"{orgao.get('cnpj')}/{x.get('anoCompra')}/{x.get('sequencialCompra')}")
+
+
 def alertar(registros):
     token, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     padrao = padrao_palavras()
@@ -164,25 +178,42 @@ if __name__ == "__main__":
     ap.add_argument("--dias", type=int, default=1)
     ap.add_argument("--modalidade", type=int, nargs="+", default=[6, 4, 8])
     ap.add_argument("--dry-run", action="store_true", help="só consulta o PNCP e mostra o que alertaria")
+    ap.add_argument("--carga-inicial", action="store_true",
+                    help="busca tudo com proposta aberta hoje (/proposta); implica --sem-alertas")
+    ap.add_argument("--sem-alertas", action="store_true",
+                    help="não manda Telegram; lista no log o que casaria com PALAVRAS")
     a = ap.parse_args()
-    fim = datetime.now(BRT).date()
-    ini = fim - timedelta(days=a.dias)
+    sem_alertas = a.sem_alertas or a.carga_inicial  # carga inicial mandaria centenas de mensagens de uma vez
+    hoje = datetime.now(BRT).date()
     regs = []
     for m in a.modalidade:
-        lote = list(buscar(ini.strftime("%Y%m%d"), fim.strftime("%Y%m%d"), m))
-        print(f"modalidade {m}: {len(lote)} contratações")
+        if a.carga_inicial:
+            # dataFinal = limite do encerramento; 1 ano à frente pega praticamente tudo que está aberto
+            params = {"dataFinal": (hoje + timedelta(days=365)).strftime("%Y%m%d"),
+                      "codigoModalidadeContratacao": m}
+            lote = list(buscar(API_PROPOSTA, params))
+        else:
+            params = {"dataInicial": (hoje - timedelta(days=a.dias)).strftime("%Y%m%d"),
+                      "dataFinal": hoje.strftime("%Y%m%d"), "codigoModalidadeContratacao": m}
+            lote = list(buscar(API, params))
+        # contratações antigas que só tiveram uma atualização: não regravar o que a retenção já apagou
+        agora = datetime.now(BRT)
+        antigas = sum(expirado(x, agora) for x in lote)
+        lote = [x for x in lote if not expirado(x, agora)]
+        print(f"modalidade {m}: {len(lote)} contratações ({antigas} fora da retenção de {RETENCAO_DIAS} dias)",
+              flush=True)
+        if lote and not a.dry_run:
+            # grava por modalidade: se a carga cair no meio, o que já veio fica salvo
+            print(f"  {gravar_bronze(lote)} gravadas na bronze", flush=True)
         regs += lote
         time.sleep(1.5)
-    # contratações antigas que só tiveram uma atualização: não regravar o que a retenção já apagou
-    agora = datetime.now(BRT)
-    antigas = sum(expirado(x, agora) for x in regs)
-    regs = [x for x in regs if not expirado(x, agora)]
-    print(f"{antigas} ignoradas por já estarem fora da retenção de {RETENCAO_DIAS} dias")
     if a.dry_run:
         for x in filtrar(regs, padrao_palavras()):
             print("---\n" + mensagem(x))
         sys.exit(0)
     if regs:
-        print(f"{gravar_bronze(regs)} gravadas na bronze")
-        print(f"{alertar(regs)} alertas enviados")
+        if sem_alertas:
+            listar(regs, padrao_palavras())
+        else:
+            print(f"{alertar(regs)} alertas enviados")
     print(f"{aplicar_retencao()} contratações expiradas removidas da bronze")
