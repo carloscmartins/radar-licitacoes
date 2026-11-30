@@ -41,7 +41,12 @@ app/                # Streamlit + Dockerfile + docker-compose + Caddyfile + DEPL
 - RLS ligado em todas as tabelas; o `radar_leitura` só lê por causa das policies do passo 1 do DEPLOY.md.
 
 ## Status / próximos passos
-- [ ] Semana 1: coleta rodando no Supabase + GitHub Actions + Telegram
+- [x] Semana 1: coleta no Supabase (projeto `hwyqyoatxqlzbxtrthfw`, pooler `aws-1-sa-east-1`) +
+      GitHub Actions + Telegram. Carga inicial feita em 30/11/2026 (~27 mil abertas). Repo público.
+- [ ] **Agendamento do Actions não dispara** (nenhuma execução "schedule" em 30/11/2026; só manuais).
+      Proposta adiada pelo usuário: pg_cron + pg_net no Supabase chamando workflow_dispatch
+      (input `dias`), com token fine-grained (Actions: write) no Vault. Até lá, coleta manual.
+- [x] App Streamlit validado localmente contra o Supabase (usuário `radar_leitura`).
 - [ ] Deploy da interface na VPS (seguir app/DEPLOY.md)
 - [ ] Semana 2: PDFs dos editais → chunks → embeddings (`edital_chunks`) → RAG na aba "Pergunte ao edital"
 - [ ] Servidor MCP com `buscar_licitacoes` e `perguntar_edital`
