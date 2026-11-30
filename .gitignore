@@ -2,4 +2,4 @@
 __pycache__/
 *.pyc
 .venv/
-app/Caddyfile
+app/radarlicita.caddy

@@ -1,21 +1,19 @@
+# Radar — interface Streamlit. Sem proxy próprio: na VPS quem atende 80/443 e emite os
+# certificados é o Caddy do FleetOps (fleetops-caddy-1), o mesmo que serve o CrewPass.
+# O container entra na rede dele e o Caddy encaminha radarlicita.nordicusbot.com.br para cá
+# (bloco em radarlicita.caddy.example; ver DEPLOY.md).
 services:
   radar:
     build: .
+    container_name: radar-licitacoes   # nome usado no reverse_proxy do Caddy
     restart: unless-stopped
-    env_file: .env            # contém DATABASE_URL
-    expose: ["8501"]          # não publica a porta: só o Caddy acessa
+    env_file: .env                     # contém DATABASE_URL
+    expose: ["8501"]                   # não publica porta no host: só o Caddy acessa
     mem_limit: 1g
+    networks:
+      - default
+      - fleetops_fleetops
 
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports: ["80:80", "443:443"]
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data      # certificados HTTPS
-      - caddy_config:/config
-    depends_on: [radar]
-
-volumes:
-  caddy_data:
-  caddy_config:
+networks:
+  fleetops_fleetops:
+    external: true                     # criada pelo deploy do FleetOps
