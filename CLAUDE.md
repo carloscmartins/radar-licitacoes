@@ -30,7 +30,8 @@ responde perguntas sobre editais (RAG) e mostra tudo numa interface web própria
 schema.sql          # tabelas e views no Supabase
 coletor.py          # PNCP -> bronze + alertas Telegram
 .github/workflows/coleta.yml
-app/                # Streamlit + Dockerfile + docker-compose + Caddyfile + DEPLOY.md
+app/                # Streamlit + Dockerfile + docker-compose + radarlicita.caddy.example + DEPLOY.md
+docs/glossario.md   # jargão de licitações e campos do PNCP
 ```
 
 ## Regras
