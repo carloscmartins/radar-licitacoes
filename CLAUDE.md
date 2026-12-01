@@ -21,7 +21,7 @@ responde perguntas sobre editais (RAG) e mostra tudo numa interface web própria
   inteira, sem acento, aceitando plural com "s" (`padrao_palavras` no coletor).
 - Camadas: `bronze_contratacoes` (JSON cru) → view `silver_contratacoes` → view `gold_resumo_uf_modalidade`.
 - Alertas: bot do Telegram filtrando por palavras-chave (env `PALAVRAS`).
-- Interface: **Streamlit na VPS própria** (4 GB RAM, domínio próprio), atrás do **Caddy** (HTTPS + basic auth),
+- Interface: **Streamlit na VPS própria** (4 GB RAM), em radarlicita.nordicusbot.com.br, atrás do **Caddy do FleetOps** (HTTPS + basic auth),
   via Docker Compose. Lê o banco com o usuário somente leitura `radar_leitura`. Power BI foi descartado.
 - LLM: modelos gratuitos do OpenRouter. Embeddings: sentence-transformers (384 dims).
 
@@ -47,7 +47,10 @@ app/                # Streamlit + Dockerfile + docker-compose + Caddyfile + DEPL
       Proposta adiada pelo usuário: pg_cron + pg_net no Supabase chamando workflow_dispatch
       (input `dias`), com token fine-grained (Actions: write) no Vault. Até lá, coleta manual.
 - [x] App Streamlit validado localmente contra o Supabase (usuário `radar_leitura`).
-- [ ] Deploy da interface na VPS (seguir app/DEPLOY.md)
+- [x] Deploy na VPS (30/11/2026): https://radarlicita.nordicusbot.com.br (basic auth, usuário `carlos`).
+      Proxy = Caddy do FleetOps (proxy único da VPS, também serve o CrewPass); sites extras em
+      `/home/deploy/caddy-sites/*.caddy`. VPS puxa o FleetMobile (privado) com token fine-grained
+      de leitura (expira 30/04/2027) — trocar por deploy key.
 - [ ] Semana 2: PDFs dos editais → chunks → embeddings (`edital_chunks`) → RAG na aba "Pergunte ao edital"
 - [ ] Servidor MCP com `buscar_licitacoes` e `perguntar_edital`
 - [ ] README com diagrama da arquitetura
