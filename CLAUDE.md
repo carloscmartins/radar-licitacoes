@@ -31,7 +31,7 @@ schema.sql          # tabelas e views no Supabase
 coletor.py          # PNCP -> bronze + alertas Telegram
 .github/workflows/coleta.yml
 app/                # Streamlit + Dockerfile + docker-compose + radarlicita.caddy.example + DEPLOY.md
-docs/glossario.md   # jargão de licitações e campos do PNCP
+docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.md (processo de ponta a ponta)
 ```
 
 ## Regras

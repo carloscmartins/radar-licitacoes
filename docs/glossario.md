@@ -148,3 +148,5 @@ O radar coleta **6, 4 e 8**. Lista oficial completa em `https://pncp.gov.br/api/
 | **Lei 14.133/2021** | Lei de licitações atual; a **Lei 8.666/93** foi revogada, mas aparece em contratos antigos |
 | **IN SEGES** | Instruções normativas federais que detalham a lei |
 | **TCU** | Tribunal de Contas da União; seus **acórdãos** orientam a aplicação das regras |
+
+> Veja também: [fluxo da licitação do início ao fim](fluxo-licitacao.md).
