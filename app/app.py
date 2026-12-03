@@ -2,6 +2,7 @@
 
 Lê as views silver/gold do Supabase com um usuário SOMENTE LEITURA.
 Env: DATABASE_URL=postgresql://radar_leitura.<ref>:<senha>@<host-pooler>:5432/postgres
+     DATABASE_URL_RAG, OPENROUTER_API_KEY (aba "Pergunte ao edital", ver rag.py)
 """
 import os
 from datetime import date, datetime, timedelta
@@ -125,6 +126,99 @@ with aba_lista:
     st.download_button("⬇️ Baixar CSV", f[cols].to_csv(index=False).encode("utf-8-sig"),
                        "licitacoes.csv", "text/csv")
 
-# ---------------- RAG (Semana 2) ----------------
+# ---------------- RAG: pergunte ao edital ----------------
+@st.cache_resource(show_spinner="Carregando o modelo de leitura (só na primeira vez)…")
+def embeddings():
+    import rag
+    return rag.Embeddings()
+
+
+def _rotulo(r) -> str:
+    enc = pd.to_datetime(r["data_encerramento"], utc=True)
+    quando = enc.tz_convert(BRT).strftime("%d/%m") if pd.notna(enc) else "--/--"
+    return f"{quando} · {r['uf'] or '??'} · {r['modalidade']} · {(r['objeto'] or '')[:90]}"
+
+
+def _fonte(t) -> str:
+    return f"{t['documento']}" + (f", p. {t['pagina']}" if t["pagina"] else "")
+
+
 with aba_rag:
-    st.info("Esta aba é ligada na Semana 2: extração dos PDFs → embeddings → busca no pgvector → LLM.")
+    if not os.getenv("DATABASE_URL_RAG"):
+        st.info("A leitura de editais não está configurada neste servidor (falta `DATABASE_URL_RAG`; "
+                "ver app/DEPLOY.md).")
+    elif f.empty:
+        st.info("Nenhuma licitação com os filtros atuais. Ajuste os filtros na barra lateral.")
+    else:
+        import rag
+        from contextlib import closing
+
+        st.caption("Escolha uma licitação da lista filtrada na barra lateral. Na primeira pergunta o radar "
+                   "baixa o Edital e o Termo de Referência do PNCP e lê o texto; as respostas citam documento "
+                   "e página. **Confira sempre no edital antes de decidir.**")
+        opcoes = f.sort_values("data_encerramento", na_position="last").head(300)
+        numero = st.selectbox("Licitação (encerramento · UF · modalidade · objeto)", opcoes["numero_controle_pncp"],
+                              format_func=lambda n: _rotulo(opcoes.loc[opcoes["numero_controle_pncp"] == n].iloc[0]))
+        linha = opcoes.loc[opcoes["numero_controle_pncp"] == numero].iloc[0]
+        contratacao = {**linha.to_dict(), "ano_compra": int(linha["ano_compra"]),
+                       "sequencial_compra": int(linha["sequencial_compra"])}
+        st.markdown(f"**{linha['orgao_nome']}** ({linha['municipio']}/{linha['uf']}) · "
+                    f"[abrir no PNCP]({linha['link']})  \n{linha['objeto']}")
+
+        try:
+            with closing(rag.conectar()) as conn:
+                situacao = rag.status(conn, numero)
+        except Exception as e:
+            st.error(f"Não consegui acessar a base de editais: {e}")
+            st.stop()
+
+        if situacao is None or situacao["status"] == "erro":
+            if situacao is not None:
+                st.warning(f"A última leitura falhou: {situacao['detalhe']}")
+            if st.button("📖 Ler o edital (30 a 90 segundos)", type="primary"):
+                with st.status("Lendo o edital…", expanded=True) as caixa:
+                    try:
+                        with closing(rag.conectar()) as conn:
+                            situacao = rag.indexar(conn, contratacao, embeddings(), progresso=caixa.write)
+                        caixa.update(label="Leitura concluída", state="complete", expanded=False)
+                    except Exception as e:
+                        caixa.update(label=f"Falhou: {e}", state="error")
+                        st.stop()
+                st.rerun()
+        elif situacao["status"] in ("sem_texto", "sem_documentos"):
+            st.warning(f"Não dá para responder sobre este edital: {situacao['detalhe']}.")
+            if st.button("Tentar ler de novo"):
+                with st.spinner("Lendo de novo…"), closing(rag.conectar()) as conn:
+                    rag.indexar(conn, contratacao, embeddings(), progresso=lambda _: None)
+                st.rerun()
+        else:
+            docs = ", ".join(f"{d['tipo']} ({d.get('paginas', '?')} págs)" for d in situacao["documentos"] or [])
+            st.caption(f"✅ Lido em {pd.Timestamp(situacao['indexado_em']).tz_convert(BRT):%d/%m %H:%M}: "
+                       f"{docs} · {situacao['n_trechos']} trechos")
+
+            conversa = st.session_state.setdefault("conversas", {}).setdefault(numero, [])
+            for msg in conversa:
+                with st.chat_message(msg["papel"]):
+                    st.markdown(msg["texto"])
+                    if msg.get("trechos"):
+                        with st.expander("Trechos do edital usados"):
+                            for t in msg["trechos"]:
+                                st.markdown(f"**{_fonte(t)}**\n\n> {t['trecho'][:700]}")
+
+            pergunta = st.chat_input("Pergunte ao edital: prazo de entrega? exige atestado? validade da proposta?")
+            if pergunta:
+                conversa.append({"papel": "user", "texto": pergunta})
+                with st.spinner("Procurando no edital…"):
+                    with closing(rag.conectar()) as conn:
+                        trechos = [dict(t) for t in rag.buscar(conn, numero, pergunta, embeddings())]
+                    try:
+                        resposta, modelo = rag.responder(pergunta, trechos, contratacao)
+                        if resposta is None:
+                            resposta = ("_Modelo de IA não configurado (`OPENROUTER_API_KEY`): "
+                                        "abaixo, os trechos do edital mais ligados à pergunta._")
+                        else:
+                            resposta += f"\n\n<sub>modelo: {modelo}</sub>"
+                    except Exception as e:
+                        resposta = f"_O modelo de IA não respondeu ({e}). Abaixo, os trechos mais ligados à pergunta._"
+                conversa.append({"papel": "assistant", "texto": resposta, "trechos": trechos})
+                st.rerun()

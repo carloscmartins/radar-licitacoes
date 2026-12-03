@@ -53,11 +53,33 @@ from (
 group by 1, 2, 3;
 
 -- RAG: trechos de editais + embeddings (somem junto com a contratação na retenção)
+-- Indexação SOB DEMANDA: só editais que alguém abriu na aba "Pergunte ao edital" (ver app/rag.py).
 create table if not exists edital_chunks (
   id bigserial primary key,
   numero_controle_pncp text references bronze_contratacoes on delete cascade,
   trecho text,
-  embedding vector(384)   -- 384 = all-MiniLM-L6-v2 / multilingual-e5-small
+  embedding vector(384)   -- 384 = intfloat/multilingual-e5-small
+);
+-- idempotente: rodar o schema de novo num banco antigo só acrescenta o que falta
+alter table edital_chunks add column if not exists documento text;   -- título do arquivo no PNCP
+alter table edital_chunks add column if not exists pagina int;        -- página do PDF (null em DOCX)
+-- busca por palavras (full-text em português: "exige" e "exigida" viram o mesmo radical). Os embeddings
+-- sozinhos erram termos exatos ("atestado", "validade da proposta"); a busca híbrida junta os dois.
+-- A barra vira espaço: o parser do Postgres lê "entrega/prestação" como caminho de arquivo e a palavra
+-- "entrega" sumia do índice (achado num edital real). Mudar esta expressão depois exige drop + add da coluna.
+alter table edital_chunks add column if not exists busca tsvector
+  generated always as (to_tsvector('portuguese', translate(coalesce(trecho, ''), '/\', '  '))) stored;
+-- a busca é sempre dentro de UM edital (~centenas de trechos): índice por edital basta, sem HNSW
+create index if not exists edital_chunks_numero_idx on edital_chunks (numero_controle_pncp);
+
+-- Registro de quais editais já foram lidos (evita baixar de novo e guarda o motivo de falha)
+create table if not exists edital_indexacao (
+  numero_controle_pncp text primary key references bronze_contratacoes on delete cascade,
+  status text not null check (status in ('ok', 'sem_texto', 'sem_documentos', 'erro')),
+  documentos jsonb,       -- [{titulo, tipo, paginas, trechos}] dos arquivos lidos
+  n_trechos int not null default 0,
+  detalhe text,           -- motivo, quando status <> 'ok'
+  indexado_em timestamptz not null default now()
 );
 
 -- Controle de alertas já enviados ao Telegram
@@ -114,6 +136,7 @@ grant select, insert, update on bronze_contratacoes to service_role;
 grant select, insert         on alertas_enviados    to service_role;
 grant select, insert, update, delete on edital_chunks to service_role;   -- RAG (semana 2)
 grant usage on sequence edital_chunks_id_seq to service_role;
+grant select, insert, update, delete on edital_indexacao to service_role;
 grant select on silver_contratacoes, gold_resumo_uf_modalidade, gold_arquivo_uf_modalidade to service_role;
 
 -- Segurança: o Supabase expõe o schema public pela API REST com a chave anon.
@@ -123,6 +146,7 @@ grant select on silver_contratacoes, gold_resumo_uf_modalidade, gold_arquivo_uf_
 alter table bronze_contratacoes        enable row level security;
 alter table gold_arquivo_uf_modalidade enable row level security;
 alter table edital_chunks              enable row level security;
+alter table edital_indexacao           enable row level security;
 alter table alertas_enviados           enable row level security;
 -- views rodam com as permissões (e a RLS) de quem consulta, não do dono (Postgres 15+)
 alter view silver_contratacoes       set (security_invoker = true);

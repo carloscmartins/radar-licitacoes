@@ -25,6 +25,22 @@ create policy leitura_radar on gold_arquivo_uf_modalidade for select to radar_le
 create policy leitura_radar on edital_chunks              for select to radar_leitura using (true);
 ```
 
+## 1b. Usuário do RAG (aba "Pergunte ao edital")
+Antes, rode o `schema.sql` inteiro de novo no SQL Editor: ele é idempotente e só acrescenta o que falta
+(colunas `documento`, `pagina`, `busca` em `edital_chunks` e a tabela `edital_indexacao`).
+```sql
+create role radar_rag login password 'troque-esta-senha';
+grant usage on schema public to radar_rag;
+grant select, insert, update, delete on edital_chunks, edital_indexacao to radar_rag;
+grant usage on sequence edital_chunks_id_seq to radar_rag;
+-- RLS: o radar_rag só enxerga e escreve estas duas tabelas; não lê licitações nem alertas
+create policy rag_escreve on edital_chunks    for all to radar_rag using (true) with check (true);
+create policy rag_escreve on edital_indexacao for all to radar_rag using (true) with check (true);
+create policy leitura_radar on edital_indexacao for select to radar_leitura using (true);
+```
+No `.env`, acrescente `DATABASE_URL_RAG` (mesmo formato do `DATABASE_URL`, usuário `radar_rag.<ref>`)
+e `OPENROUTER_API_KEY` (https://openrouter.ai/keys). Sem a chave a aba funciona, mas mostra só os trechos.
+
 ## 2. DNS (Cloudflare, onde está o nordicusbot.com.br)
 Registro **A** `radarlicita` → IP da VPS, com **Proxy status: DNS only** (nuvem **cinza**).
 Com a nuvem laranja o Caddy não consegue emitir o certificado (erro 525).
@@ -62,6 +78,9 @@ O Caddy emite o certificado em ~1 minuto. Abra `https://radarlicita.nordicusbot.
 Pré-requisito: o FleetOps já com o `import /etc/caddy/sites/*.caddy` (commit "Caddy: importa sites
 extras da VPS" no repositório FleetMobile) e o Caddy recriado com a pasta montada.
 
+A primeira build leva alguns minutos: baixa o torch (só CPU) e embute o modelo de embeddings
+(~500 MB) na imagem. Confira o disco antes com `df -h /` (precisa de uns 3 GB livres).
+
 ## Atualizar depois de mudar o código
 ```bash
 cd ~/radar-licitacoes && git pull
@@ -78,4 +97,6 @@ cd app && docker compose up -d --build
 | 502 no navegador | Container `radar-licitacoes` parado ou fora da rede `fleetops_fleetops` (`docker network inspect fleetops_fleetops`) |
 | "Não consegui ler o banco" + `tenant/user not found` | Host do pooler errado (`aws-0` × `aws-1`) ou usuário sem `.<project_ref>` |
 | "Não consegui ler o banco" + `password authentication failed` | Senha errada ou com `@ # / :` sem codificar (passo 3) |
+| Aba "Pergunte ao edital" diz que não está configurada | Falta `DATABASE_URL_RAG` no `.env`; depois `docker compose up -d --force-recreate radar` |
+| "Não dá para responder: sem texto extraível" | PDF escaneado como imagem (sem OCR por enquanto) |
 | Página carrega mas fica "Connecting" | Proxy sem WebSocket — o Caddy já suporta; confira se não há outro proxy na frente |

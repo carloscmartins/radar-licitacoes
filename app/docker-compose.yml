@@ -9,7 +9,7 @@ services:
     restart: unless-stopped
     env_file: .env                     # contém DATABASE_URL
     expose: ["8501"]                   # não publica porta no host: só o Caddy acessa
-    mem_limit: 1g
+    mem_limit: 2g                       # o modelo de embeddings usa ~500 MB
     networks:
       - default
       - fleetops_fleetops
