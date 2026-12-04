@@ -173,6 +173,9 @@ def _barras(dados, eixo, coluna, rotulo, titulo, altura=None):
 with aba_mercado:
     try:
         mercado = carregar_mercado()
+        if mercado.empty:  # tabela criada, carga histórica ainda não gravou nenhum mês
+            st.info("A coleta dos dados de mercado (Compras.gov.br) ainda está em andamento. "
+                    "Volte em algumas horas.")
     except Exception as e:  # tabela ainda não criada (schema.sql) ou sem policy para o radar_leitura
         mercado = pd.DataFrame()
         st.info(f"Os dados de mercado ainda não estão disponíveis ({type(e).__name__}). "
