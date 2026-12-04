@@ -53,8 +53,8 @@ docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.
       Proxy = Caddy do FleetOps (proxy único da VPS, também serve o CrewPass); sites extras em
       `/home/deploy/caddy-sites/*.caddy`. VPS puxa o FleetMobile (privado) com token fine-grained
       de leitura (expira 30/04/2027) — trocar por deploy key.
-- [ ] Semana 2: RAG **sob demanda** na aba "Pergunte ao edital" (`app/rag.py`) — código pronto e testado
-      localmente (02/12/2026), falta deploy. Lê só Edital/TR/Projeto Básico (PDF, DOCX, ZIP); e5-small 384d;
+- [x] Semana 2: RAG **sob demanda** na aba "Pergunte ao edital" (`app/rag.py`) — testado localmente em
+      02/12/2026, no ar na VPS em 04/12/2026 (`.env` com DATABASE_URL_RAG + OPENROUTER_API_KEY). Lê só Edital/TR/Projeto Básico (PDF, DOCX, ZIP); e5-small 384d;
       **busca híbrida** (pgvector + full-text português com peso por raridade e bônus de expressão, fusão RRF):
       só embeddings erravam "atestado", "validade da proposta", "prazo de entrega" num edital real.
       Usuário `radar_rag` grava só `edital_chunks`/`edital_indexacao`. LLM: OpenRouter (Gemma 4 31B free + reserva).
