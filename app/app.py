@@ -355,10 +355,12 @@ with aba_rag:
             for msg in conversa:
                 with st.chat_message(msg["papel"]):
                     st.markdown(msg["texto"])
+                    if msg.get("modelo"):  # st.markdown não renderiza HTML (<sub>) por padrão
+                        st.caption(f"modelo: {msg['modelo']}")
                     if msg.get("trechos"):
                         with st.expander("Trechos do edital usados"):
                             for t in msg["trechos"]:
-                                st.markdown(f"**{_fonte(t)}**\n\n> {t['trecho'][:700]}")
+                                st.markdown(f"**{_fonte(t)}**\n\n> {t['trecho'][:2000]}")
 
             pergunta = st.chat_input("Pergunte ao edital: prazo de entrega? exige atestado? validade da proposta?")
             if pergunta:
@@ -371,9 +373,8 @@ with aba_rag:
                         if resposta is None:
                             resposta = ("_Modelo de IA não configurado (`OPENROUTER_API_KEY`): "
                                         "abaixo, os trechos do edital mais ligados à pergunta._")
-                        else:
-                            resposta += f"\n\n<sub>modelo: {modelo}</sub>"
                     except Exception as e:
-                        resposta = f"_O modelo de IA não respondeu ({e}). Abaixo, os trechos mais ligados à pergunta._"
-                conversa.append({"papel": "assistant", "texto": resposta, "trechos": trechos})
+                        resposta, modelo = (f"_O modelo de IA não respondeu ({e}). Abaixo, os trechos mais "
+                                            "ligados à pergunta._"), None
+                conversa.append({"papel": "assistant", "texto": resposta, "trechos": trechos, "modelo": modelo})
                 st.rerun()

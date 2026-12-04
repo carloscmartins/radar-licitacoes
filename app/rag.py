@@ -28,6 +28,7 @@ MAX_DOCUMENTOS = 5     # os mais recentes (retificações vêm por último)
 TAM_TRECHO = 1200      # caracteres por trecho
 SOBREPOSICAO = 200     # repete o fim do trecho anterior para não cortar uma regra ao meio
 TOP_K = 6              # trechos enviados ao LLM por pergunta
+CONTINUACAO = 600      # chars do trecho SEGUINTE anexados a cada trecho achado (frase cortada no fim)
 MIN_CARACTERES = 300   # abaixo disso o PDF é imagem escaneada (sem texto extraível)
 MODELO_EMBEDDING = "intfloat/multilingual-e5-small"   # 384 dims, bom em português
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -282,23 +283,48 @@ with
     order by sum(peso.idf) desc
     limit 20
   )
-select c.documento, c.pagina, c.trecho,
+select c.documento, c.pagina, c.trecho, s.documento as seg_documento, s.pagina as seg_pagina,
+       left(s.trecho, %(seg)s) as seg_trecho,
        coalesce(1.0 / (60 + v.pos), 0) + coalesce(1.0 / (60 + w.pos), 0) as score,
        v.pos as pos_vetor, w.pos as pos_palavra
 from por_vetor v
 full join por_palavra w using (id)
 join edital_chunks c on c.id = coalesce(v.id, w.id)
+-- o trecho seguinte (gravados em ordem, ids crescentes): a frase que acaba no fim de um trecho ou de
+-- uma página continua nele. Num edital real, "O custo estimado total da" terminava a p. 9 e o valor
+-- ficava no trecho de fora da busca.
+left join lateral (
+  select n.documento, n.pagina, n.trecho from edital_chunks n
+  where n.numero_controle_pncp = c.numero_controle_pncp and n.id > c.id
+  order by n.id limit 1
+) s on true
 order by score desc
 limit %(k)s
 """
 
 
+def _com_continuacao(t):
+    """Junta ao trecho o começo do seguinte, sem repetir a sobreposição e marcando a página se ela mudou."""
+    t = dict(t)
+    seg = t.pop("seg_trecho", None)
+    doc, pag = t.pop("seg_documento", None), t.pop("seg_pagina", None)
+    if seg:
+        if doc == t["documento"] and pag == t["pagina"]:
+            seg = seg[SOBREPOSICAO:]          # mesmo documento e página: os primeiros chars já estão no trecho
+            t["trecho"] += (" " + seg) if seg else ""
+        else:
+            onde = f"{doc}, p. {pag}" if pag else f"{doc}"
+            t["trecho"] += f"\n[continua em {onde}] {seg}"
+    return t
+
+
 def buscar(conn, numero, pergunta, emb, k=TOP_K):
-    """Os k trechos mais relevantes para a pergunta, só deste edital (busca híbrida, ver SQL_BUSCA_HIBRIDA)."""
+    """Os k trechos mais relevantes para a pergunta, só deste edital (busca híbrida, ver SQL_BUSCA_HIBRIDA),
+    cada um com o começo do trecho seguinte."""
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(SQL_BUSCA_HIBRIDA, {"q": _vetor(emb.pergunta(pergunta)), "texto": pergunta,
-                                        "numero": numero, "k": k})
-        return cur.fetchall()
+                                        "numero": numero, "k": k, "seg": SOBREPOSICAO + CONTINUACAO})
+        return [_com_continuacao(t) for t in cur.fetchall()]
 
 
 # ---------------------------------------------------------------- resposta (LLM)
@@ -309,8 +335,25 @@ Regras:
 - Cite a fonte de cada afirmação no formato [documento, p. N] (ou [documento] se não houver página).
 - Se os trechos não trazem a resposta, diga exatamente: "Não encontrei isso nos trechos do edital que li."
   e sugira onde procurar (ex.: anexo, termo de referência). Nunca complete com conhecimento geral.
+- Os "Dados do cadastro no PNCP" (valor estimado, prazo da proposta) também valem como fonte: cite [PNCP].
+- Um trecho pode terminar com "[continua em documento, p. N]": o que vem depois é dessa outra página.
+- Se perguntarem se "compensa", "vale a pena" ou se devem participar: não decida pela empresa. Liste o que
+  os trechos mostram e pesa na decisão (valor, prazos, exigências de habilitação, garantias, penalidades,
+  local de entrega) e diga o que a empresa precisa avaliar do lado dela (custo, capacidade, documentos).
 - Não invente valores, prazos, artigos de lei ou exigências.
 - Termine com: "Confira no edital antes de decidir." """
+
+
+def _data(v):
+    """Timestamp (UTC) do app -> "dd/mm/aaaa hh:mm" em Brasília."""
+    if v is None or str(v) in ("NaT", "None", ""):
+        return "não informado"
+    try:
+        from zoneinfo import ZoneInfo
+        import pandas as pd
+        return pd.Timestamp(v).tz_convert(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return str(v)
 
 
 def responder(pergunta, trechos, contratacao):
@@ -320,8 +363,13 @@ def responder(pergunta, trechos, contratacao):
         return None, None                 # sem LLM configurado: o app mostra só os trechos
     contexto = "\n\n".join(
         f"[{t['documento']}{', p. ' + str(t['pagina']) if t['pagina'] else ''}]\n{t['trecho']}" for t in trechos)
-    cabecalho = (f"Licitação: {contratacao.get('modalidade')} — {contratacao.get('orgao_nome')} "
-                 f"({contratacao.get('uf')}). Objeto: {contratacao.get('objeto')}")
+    valor = contratacao.get("valor_estimado")
+    valor = (f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+             if valor else "não informado (orçamento sigiloso ou não cadastrado)")
+    cabecalho = (f"Dados do cadastro no PNCP: {contratacao.get('modalidade')} — {contratacao.get('orgao_nome')} "
+                 f"({contratacao.get('municipio')}/{contratacao.get('uf')}). Objeto: {contratacao.get('objeto')}. "
+                 f"Valor estimado total: {valor}. Fim do prazo para propostas: "
+                 f"{_data(contratacao.get('data_encerramento'))}. Situação: {contratacao.get('situacao')}.")
     modelos = [m for m in (os.getenv("OPENROUTER_MODEL", "google/gemma-4-31b-it:free"),
                            os.getenv("OPENROUTER_MODEL_RESERVA", "openrouter/free")) if m]
     r = requests.post(OPENROUTER_URL, timeout=120, headers={
