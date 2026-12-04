@@ -29,7 +29,8 @@ responde perguntas sobre editais (RAG) e mostra tudo numa interface web própria
 ```
 schema.sql          # tabelas e views no Supabase
 coletor.py          # PNCP -> bronze + alertas Telegram
-.github/workflows/coleta.yml
+coletor_compras.py  # Compras.gov.br -> gold_compras_mensal (aba "O que o governo compra")
+.github/workflows/coleta.yml, compras.yml
 app/                # Streamlit + Dockerfile + docker-compose + radarlicita.caddy.example + DEPLOY.md
 docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.md (processo de ponta a ponta)
 ```
@@ -57,6 +58,15 @@ docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.
       **busca híbrida** (pgvector + full-text português com peso por raridade e bônus de expressão, fusão RRF):
       só embeddings erravam "atestado", "validade da proposta", "prazo de entrega" num edital real.
       Usuário `radar_rag` grava só `edital_chunks`/`edital_indexacao`. LLM: OpenRouter (Gemma 4 31B free + reserva).
+- [ ] Aba **"O que o governo compra"** (categoria, região, sazonalidade) — código pronto e testado com
+      dados reais de nov/2026 (04/12/2026), falta: rodar schema.sql + passo 1c do DEPLOY, carga histórica
+      um ano por vez (workflow `coleta-compras-gov`), deploy do app. Fonte: itens das contratações no
+      Compras.gov.br (`coletor_compras.py`, API dadosabertos.compras.gov.br, sem 429, 500/página, ~12 min/mês).
+      Só agregados mês × UF × subcategoria (`gold_compras_mensal`, ~7 mil linhas/mês) + nomes em
+      `dim_catalogo_compras`; view `gold_compras_categoria`. Categoria = grupo de material (CATMAT) / divisão
+      de serviço (CATSER). `itemCategoriaNome` da API é lixo (tudo "Informática"): não usar. UF vem do
+      cadastro de UASGs. Cobertura: só quem usa o Compras.gov.br (federal + adesões), não o Brasil todo.
+      Códigos de modalidade do Compras.gov.br ≠ PNCP (pregão 5×6, concorrência 3×4, dispensa 6×8).
 - [ ] **PCA (Plano de Contratações Anual)**: o que cada órgão pretende comprar no ano (art. 12, VII, Lei 14.133).
       Fonte: API de consulta do PNCP (`/v1/pca/`, `/v1/pca/atualizacao`, `/v1/pca/usuario`); federais também em
       `modulo-pgc` da API dadosabertos.compras.gov.br. Ideia: alerta "vai sair licitação disso" com as mesmas

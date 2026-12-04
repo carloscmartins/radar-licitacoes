@@ -85,7 +85,8 @@ if so_abertas:
     agora = pd.Timestamp.now(tz="UTC")
     f = f[pd.to_datetime(f["data_encerramento"], utc=True) > agora]
 
-aba_painel, aba_lista, aba_rag = st.tabs(["📊 Painel", "📋 Licitações", "💬 Pergunte ao edital"])
+aba_painel, aba_lista, aba_rag, aba_mercado = st.tabs(
+    ["📊 Painel", "📋 Licitações", "💬 Pergunte ao edital", "📈 O que o governo compra"])
 
 # ---------------- Painel ----------------
 with aba_painel:
@@ -125,6 +126,157 @@ with aba_lista:
     )
     st.download_button("⬇️ Baixar CSV", f[cols].to_csv(index=False).encode("utf-8-sig"),
                        "licitacoes.csv", "text/csv")
+
+# ---------------- Mercado: o que o governo compra (Compras.gov.br) ----------------
+# Fica ANTES do RAG no script: o RAG usa st.stop() em erro, o que cortaria esta aba.
+REGIAO = {**dict.fromkeys(["AC", "AM", "AP", "PA", "RO", "RR", "TO"], "Norte"),
+          **dict.fromkeys(["AL", "BA", "CE", "MA", "PB", "PE", "PI", "RN", "SE"], "Nordeste"),
+          **dict.fromkeys(["DF", "GO", "MS", "MT"], "Centro-Oeste"),
+          **dict.fromkeys(["ES", "MG", "RJ", "SP"], "Sudeste"),
+          **dict.fromkeys(["PR", "RS", "SC"], "Sul")}
+MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
+AZUL = "#257de0"                                     # série única: uma cor só, sem legenda
+ANOS_CORES = ["#257de0", "#f47230", "#00b894"]       # 3 primeiros slots categóricos (validados juntos)
+RAMPA_AZUL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+MEDIDAS = {"Valor estimado (R$)": "valor_estimado", "Itens": "itens",
+           "Licitações com o item": "compras"}
+
+
+@st.cache_data(ttl=3600)  # o coletor do Compras.gov.br roda no máximo 1x por dia
+def carregar_mercado() -> pd.DataFrame:
+    with engine().connect() as c:
+        m = pd.read_sql(text("select * from gold_compras_categoria"), c)
+    m["mes"] = pd.to_datetime(m["mes"])
+    m["regiao"] = m["uf"].map(REGIAO).fillna("Sem UF")
+    m["categoria"] = m["categoria"].fillna("Sem categoria no catálogo")
+    m["subcategoria"] = m["subcategoria"].fillna("Sem classificação")
+    return m
+
+
+def _fmt(v, coluna) -> str:
+    return brl(v) if coluna == "valor_estimado" else f"{v:,.0f}".replace(",", ".")
+
+
+def _barras(dados, eixo, coluna, rotulo, titulo, altura=None):
+    """Barras horizontais de série única, maior em cima, valor formatado no hover."""
+    dados = dados.sort_values(coluna)
+    # nomes do catálogo chegam a 100+ caracteres e espremem as barras: corta no eixo, inteiro no hover
+    curto = [n if len(n) <= 45 else n[:44] + "…" for n in dados[eixo]]
+    fig = px.bar(dados, x=coluna, y=curto, orientation="h", title=titulo,
+                 color_discrete_sequence=[AZUL], height=altura or max(260, 28 * len(dados) + 90))
+    fig.update_traces(customdata=list(zip(dados[eixo], [_fmt(v, coluna) for v in dados[coluna]])),
+                      hovertemplate="%{customdata[0]}<br>" + rotulo + ": %{customdata[1]}<extra></extra>")
+    fig.update_layout(xaxis_title=rotulo, yaxis_title=None, margin=dict(l=0, r=10, t=40, b=0))
+    return fig
+
+
+with aba_mercado:
+    try:
+        mercado = carregar_mercado()
+    except Exception as e:  # tabela ainda não criada (schema.sql) ou sem policy para o radar_leitura
+        mercado = pd.DataFrame()
+        st.info(f"Os dados de mercado ainda não estão disponíveis ({type(e).__name__}). "
+                "Rode o schema.sql, a policy do passo 1c do DEPLOY.md e o coletor_compras.py.")
+    if not mercado.empty:
+        st.caption("Itens das licitações (Lei 14.133) que passaram pelo **Compras.gov.br**: governo federal e "
+                   "estados e municípios que usam o sistema — não é o Brasil inteiro. Valores são **estimados** "
+                   "no edital, não o que foi pago. Categorias do catálogo oficial (CATMAT/CATSER).")
+        meses_disp = sorted(mercado["mes"].dt.strftime("%Y-%m").unique())   # "AAAA-MM"
+        c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
+        de, ate = c1.select_slider("Período", options=meses_disp, value=(meses_disp[0], meses_disp[-1]),
+                                   format_func=lambda s: f"{MESES[int(s[5:]) - 1]}/{s[:4]}")
+        de, ate = pd.Timestamp(de + "-01").date(), pd.Timestamp(ate + "-01").date()
+        regioes = c2.multiselect("Região", ["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"])
+        tipo = c3.radio("Tipo", ["Tudo", "Material", "Serviço"], horizontal=True)
+        rotulo = c4.radio("Medir por", list(MEDIDAS), help="'Licitações com o item' conta em quantas "
+                          "licitações a categoria aparece (uma licitação pode ter várias categorias).")
+        col = MEDIDAS[rotulo]
+
+        m = mercado[(mercado["mes"].dt.date >= de) & (mercado["mes"].dt.date <= ate)]
+        if regioes:
+            m = m[m["regiao"].isin(regioes)]
+        if tipo != "Tudo":
+            m = m[m["tipo"] == tipo[0]]
+
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Valor estimado", brl(m["valor_estimado"].sum()))
+        k2.metric("Itens", _fmt(m["itens"].sum(), "itens"))
+        k3.metric("Categorias com compra", m["categoria"].nunique())
+
+        # --- O quê
+        st.subheader("O que mais compra")
+        por_cat = m.groupby("categoria", as_index=False)[col].sum().nlargest(15, col)
+        st.plotly_chart(_barras(por_cat, "categoria", col, rotulo, f"Top 15 categorias — {rotulo}"),
+                        use_container_width=True)
+        escolha = st.selectbox("Detalhar uma categoria (também filtra a sazonalidade abaixo)",
+                               ["Todas"] + por_cat.sort_values(col, ascending=False)["categoria"].tolist())
+        foco = m if escolha == "Todas" else m[m["categoria"] == escolha]
+        if escolha != "Todas":
+            por_sub = foco.groupby("subcategoria", as_index=False)[col].sum().nlargest(15, col)
+            st.plotly_chart(_barras(por_sub, "subcategoria", col, rotulo, f"{escolha}: o que mais compra dentro dela"),
+                            use_container_width=True)
+
+        # --- Onde
+        st.subheader("Onde compra" + ("" if escolha == "Todas" else f" — {escolha}"))
+        g1, g2 = st.columns([1, 2])
+        por_reg = foco.groupby("regiao", as_index=False)[col].sum().query(f"{col} > 0")
+        g1.plotly_chart(_barras(por_reg, "regiao", col, rotulo, "Por região", altura=320),
+                        use_container_width=True)
+        por_uf = foco.dropna(subset=["uf"]).groupby("uf", as_index=False)[col].sum().nlargest(15, col)
+        g2.plotly_chart(_barras(por_uf, "uf", col, rotulo, "Por UF (top 15)", altura=320),
+                        use_container_width=True)
+        st.caption("Brasília (DF) concentra órgãos federais: muita compra nacional aparece como DF.")
+
+        # --- Quando
+        st.subheader("Quando compra (sazonalidade)" + ("" if escolha == "Todas" else f" — {escolha}"))
+        hoje = datetime.now(BRT).date()
+        corrente = pd.Timestamp(hoje.year, hoje.month, 1)   # mês corrente ainda está incompleto
+        mensal = foco[foco["mes"] < corrente].groupby("mes", as_index=False)[col].sum()
+        mensal["ano"] = mensal["mes"].dt.year.astype(str)
+        mensal["n_mes"] = mensal["mes"].dt.month
+        mensal["mês"] = mensal["n_mes"].map(lambda i: MESES[i - 1])
+        anos = sorted(mensal["ano"].unique())[-3:]  # até 3 anos: cores validadas juntas
+        mensal = mensal[mensal["ano"].isin(anos)]
+        fig = px.line(mensal, x="n_mes", y=col, color="ano", markers=True, custom_data=["mês"],
+                      category_orders={"ano": anos}, color_discrete_sequence=ANOS_CORES[:len(anos)],
+                      title=f"{rotulo} por mês, um traço por ano")
+        fig.update_traces(line_width=2, marker_size=8,
+                          hovertemplate="%{customdata[0]}/%{fullData.name}<br>" + rotulo
+                                        + ": %{y:,.0f}<extra></extra>")
+        # eixo numérico 1-12: jan a dez sempre visíveis, mesmo com meses sem dado; y a partir de zero
+        fig.update_xaxes(tickvals=list(range(1, 13)), ticktext=MESES, range=[0.5, 12.5], title=None)
+        fig.update_yaxes(rangemode="tozero", title=rotulo)
+        fig.update_layout(legend_title=None, margin=dict(l=0, r=10, t=40, b=0))
+        st.plotly_chart(fig, use_container_width=True)
+        st.caption(f"Mês de publicação do item no PNCP. {MESES[hoje.month - 1]}/{hoje.year} fica de fora "
+                   "por estar incompleto.")
+
+        # Mapa de calor: em que mês cada categoria concentra as compras (% do total do ano da categoria),
+        # para comparar o "quando" entre categorias de tamanhos muito diferentes.
+        base = m[m["mes"] < corrente]
+        top = base.groupby("categoria")[col].sum().nlargest(12).index
+        calor = (base[base["categoria"].isin(top)]
+                 .assign(mês=lambda d: d["mes"].dt.month)
+                 .groupby(["categoria", "mês"])[col].sum().unstack(fill_value=0)
+                 .reindex(columns=range(1, 13), fill_value=0))
+        if not calor.empty:
+            calor = calor.div(calor.sum(axis=1), axis=0) * 100
+            calor = calor.loc[top]
+            fig = px.imshow(calor.values, x=MESES, y=[c[:45] for c in calor.index], aspect="auto",
+                            color_continuous_scale=RAMPA_AZUL, labels=dict(color="% do ano"),
+                            title="Em que mês cada categoria concentra as compras (% do total da categoria)")
+            fig.update_traces(hovertemplate="%{y}<br>%{x}: %{z:.1f}% do ano<extra></extra>", xgap=2, ygap=2)
+            fig.update_layout(margin=dict(l=0, r=10, t=40, b=0), height=90 + 30 * len(calor))
+            st.plotly_chart(fig, use_container_width=True)
+            st.caption("Cada linha soma 100%. Com menos de um ano no período, os meses sem dado ficam claros.")
+
+        with st.expander("Ver tabela"):
+            tabela = (foco.groupby(["categoria", "subcategoria"], as_index=False)
+                      [["itens", "compras", "valor_estimado"]].sum().sort_values(col, ascending=False))
+            st.dataframe(tabela, use_container_width=True, hide_index=True,
+                         column_config={"valor_estimado": st.column_config.NumberColumn("Valor (R$)", format="%.2f")})
+            st.download_button("⬇️ Baixar CSV", tabela.to_csv(index=False).encode("utf-8-sig"),
+                               "mercado.csv", "text/csv")
 
 # ---------------- RAG: pergunte ao edital ----------------
 @st.cache_resource(show_spinner="Carregando o modelo de leitura (só na primeira vez)…")

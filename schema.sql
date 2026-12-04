@@ -82,6 +82,38 @@ create table if not exists edital_indexacao (
   indexado_em timestamptz not null default now()
 );
 
+-- GOLD (mercado): o que o governo compra, por mês × UF × categoria do catálogo (CATMAT/CATSER).
+-- Fonte: itens das contratações no Compras.gov.br (coletor_compras.py). Só agregados: item a item
+-- seriam ~180 mil linhas por mês (~7 mil agregadas). Cobre o que passou pelo sistema federal, não o Brasil inteiro.
+create table if not exists gold_compras_mensal (
+  mes date not null,                         -- 1º dia do mês de inclusão do item no PNCP
+  uf text,                                   -- UF da UASG compradora
+  tipo char(1) not null check (tipo in ('M', 'S')),   -- material / serviço
+  cod_subcategoria int,                      -- classe de material ou grupo de serviço (nome no catálogo)
+  itens int not null,
+  compras int not null,                      -- contratações distintas com itens nesta linha
+  valor_estimado numeric                     -- soma do valor total estimado dos itens
+);
+create index if not exists gold_compras_mensal_mes_idx on gold_compras_mensal (mes);
+
+-- Nomes do catálogo à parte: repetidos em cada linha mensal, triplicariam o espaço da tabela acima.
+-- Material: grupo (categoria) > classe (subcategoria). Serviço: divisão (categoria) > grupo (subcategoria).
+create table if not exists dim_catalogo_compras (
+  tipo char(1) not null,
+  cod_subcategoria int not null,
+  subcategoria text,
+  cod_categoria int,
+  categoria text,
+  primary key (tipo, cod_subcategoria)
+);
+
+-- O que a aba "O que o governo compra" lê
+create or replace view gold_compras_categoria as
+select g.mes, g.uf, g.tipo, d.cod_categoria, d.categoria, g.cod_subcategoria, d.subcategoria,
+       g.itens, g.compras, g.valor_estimado
+from gold_compras_mensal g
+left join dim_catalogo_compras d using (tipo, cod_subcategoria);
+
 -- Controle de alertas já enviados ao Telegram
 create table if not exists alertas_enviados (
   numero_controle_pncp text primary key,
@@ -138,6 +170,9 @@ grant select, insert, update, delete on edital_chunks to service_role;   -- RAG 
 grant usage on sequence edital_chunks_id_seq to service_role;
 grant select, insert, update, delete on edital_indexacao to service_role;
 grant select on silver_contratacoes, gold_resumo_uf_modalidade, gold_arquivo_uf_modalidade to service_role;
+grant select, insert, delete on gold_compras_mensal to service_role;   -- coletor_compras.py troca o mês inteiro
+grant select, insert, update on dim_catalogo_compras to service_role;
+grant select on gold_compras_categoria to service_role;
 
 -- Segurança: o Supabase expõe o schema public pela API REST com a chave anon.
 -- RLS ligado e sem policy para anon = a API pública não lê nem escreve nada.
@@ -148,6 +183,9 @@ alter table gold_arquivo_uf_modalidade enable row level security;
 alter table edital_chunks              enable row level security;
 alter table edital_indexacao           enable row level security;
 alter table alertas_enviados           enable row level security;
+alter table gold_compras_mensal        enable row level security;
+alter table dim_catalogo_compras       enable row level security;
 -- views rodam com as permissões (e a RLS) de quem consulta, não do dono (Postgres 15+)
 alter view silver_contratacoes       set (security_invoker = true);
 alter view gold_resumo_uf_modalidade set (security_invoker = true);
+alter view gold_compras_categoria    set (security_invoker = true);

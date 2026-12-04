@@ -1,0 +1,32 @@
+name: coleta-compras-gov
+on:
+  schedule:
+    - cron: "37 9 * * 1"          # segunda, 6h37 em Brasília: refaz o mês passado e o atual
+  workflow_dispatch:
+    inputs:
+      de:
+        description: "Mês inicial AAAA-MM (vazio = mês passado). Carga histórica: um ano por vez (~2,5 h)"
+        type: string
+        default: ""
+      ate:
+        description: "Mês final AAAA-MM (vazio = mês atual)"
+        type: string
+        default: ""
+concurrency:
+  group: coleta-compras-gov
+  cancel-in-progress: false
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350           # limite do Actions é 6 h; um mês leva ~12 min
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install requests
+      - run: python coletor_compras.py ${DE:+--de "$DE"} ${ATE:+--ate "$ATE"}
+        env:
+          DE: ${{ inputs.de }}      # vazio no agendamento -> padrão do script
+          ATE: ${{ inputs.ate }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

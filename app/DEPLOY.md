@@ -41,6 +41,18 @@ create policy leitura_radar on edital_indexacao for select to radar_leitura usin
 No `.env`, acrescente `DATABASE_URL_RAG` (mesmo formato do `DATABASE_URL`, usuário `radar_rag.<ref>`)
 e `OPENROUTER_API_KEY` (https://openrouter.ai/keys). Sem a chave a aba funciona, mas mostra só os trechos.
 
+## 1c. Aba "O que o governo compra" (dados do Compras.gov.br)
+Rode o `schema.sql` de novo (cria `gold_compras_mensal`, `dim_catalogo_compras` e a view
+`gold_compras_categoria`) e depois:
+```sql
+grant select on gold_compras_mensal, dim_catalogo_compras, gold_compras_categoria to radar_leitura;
+create policy leitura_radar on gold_compras_mensal  for select to radar_leitura using (true);
+create policy leitura_radar on dim_catalogo_compras for select to radar_leitura using (true);
+```
+Carga histórica: rode o workflow **coleta-compras-gov** (Actions → Run workflow) **um ano por vez**,
+porque cada mês leva ~12 min e o Actions corta em 6 h: `2024-01` a `2024-12`, depois `2025-01` a `2025-12`,
+depois `2026-01` com "até" vazio. Depois disso ele refaz o mês passado e o atual toda segunda-feira.
+
 ## 2. DNS (Cloudflare, onde está o nordicusbot.com.br)
 Registro **A** `radarlicita` → IP da VPS, com **Proxy status: DNS only** (nuvem **cinza**).
 Com a nuvem laranja o Caddy não consegue emitir o certificado (erro 525).

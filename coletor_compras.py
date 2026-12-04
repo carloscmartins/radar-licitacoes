@@ -1,0 +1,182 @@
+"""Coletor Compras.gov.br -> agregados mensais "o que o governo compra" (aba Mercado do app).
+
+Lê os ITENS das contratações (Lei 14.133) da API de dados abertos do Compras.gov.br e grava só
+agregados por mês × UF × categoria do catálogo (CATMAT/CATSER). Item a item não cabe no Supabase free:
+são ~180 mil itens por mês (~7 mil linhas agregadas). Um mês leva ~12 min (~360 páginas de 500).
+
+Uso:  python coletor_compras.py --de 2024-01 --ate 2024-12   # carga histórica: um ano por vez (~2,5 h)
+      python coletor_compras.py --de 2026-11 --ate 2026-11 --dry-run   # só gera CSV local
+      python coletor_compras.py                                         # mês passado e o atual
+Env:  SUPABASE_URL, SUPABASE_KEY (service_role) — não precisa no --dry-run
+Doc:  https://dadosabertos.compras.gov.br/swagger-ui/index.html (spec em /v3/api-docs)
+
+Cobertura: só o que passou pelo sistema Compras.gov.br (governo federal + estados e municípios que
+usam o sistema). Não é o Brasil inteiro como o PNCP; serve para tendência, categoria e sazonalidade.
+"""
+import argparse, calendar, csv, os, sys, time
+from collections import defaultdict
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+import requests
+
+API = "https://dadosabertos.compras.gov.br"
+ITENS = "/modulo-contratacoes/2_consultarItensContratacoes_PNCP_14133"
+BRT = ZoneInfo("America/Sao_Paulo")
+# Valor estimado acima disto é quase sempre erro de digitação (ex.: quantidade no campo de valor) e
+# sozinho distorce o total de uma categoria inteira. O item continua contado em "itens".
+VALOR_MAX_ITEM = 500_000_000
+
+
+def get(caminho, params):
+    for tentativa in range(5):
+        try:
+            r = requests.get(API + caminho, params=params, timeout=120)
+            if r.status_code != 429 and r.status_code < 500:
+                r.raise_for_status()
+                return r.json()
+        except requests.RequestException:
+            if tentativa == 4:
+                raise
+        time.sleep(10 * 2 ** tentativa)  # 10s, 20s, 40s, 80s
+    r.raise_for_status()
+
+
+def paginas(caminho, params, tamanho=500):
+    """Percorre todas as páginas. As tabelas de catálogo não aceitam tamanhoPagina (fixo em 500)."""
+    pagina = 1
+    while True:
+        p = {**params, "pagina": pagina} | ({"tamanhoPagina": tamanho} if tamanho else {})
+        corpo = get(caminho, p)
+        yield from corpo.get("resultado") or []
+        total = corpo.get("totalPaginas") or 0
+        if pagina % 50 == 0:
+            print(f"  página {pagina}/{total}", flush=True)
+        if pagina >= total:
+            return
+        pagina += 1
+        time.sleep(0.3)
+
+
+def dimensoes():
+    """UASG -> UF; classe de material -> grupo; grupo de serviço -> divisão (nomes do catálogo)."""
+    uf = {}
+    for status in ("true", "false"):  # UASG desativada hoje ainda aparece em compra antiga
+        for u in paginas("/modulo-uasg/1_consultarUasg", {"statusUasg": status}, tamanho=None):
+            uf[str(u["codigoUasg"])] = u.get("siglaUf")
+    material = {c["codigoClasse"]: (c["codigoGrupo"], c["nomeGrupo"], c["nomeClasse"])
+                for c in paginas("/modulo-material/2_consultarClasseMaterial", {}, tamanho=None)}
+    servico = {g["codigoGrupo"]: (g["codigoDivisao"], g["nomeDivisao"], g["nomeGrupo"])
+               for g in paginas("/modulo-servico/3_consultarGrupoServico", {}, tamanho=None)}
+    print(f"dimensões: {len(uf)} UASGs, {len(material)} classes de material, {len(servico)} grupos de serviço")
+    return uf, material, servico
+
+
+def limpar(nome):
+    return " ".join((nome or "").split()).capitalize() or None  # o catálogo tem espaços duplos e CAIXA ALTA
+
+
+def categoria(item, material, servico):
+    """(tipo, cod_categoria, categoria, cod_subcategoria, subcategoria)."""
+    if item.get("materialOuServico") == "M":
+        cod = item.get("codigoClasse")
+        g = material.get(cod)
+        return ("M", g[0], limpar(g[1]), cod, limpar(g[2])) if g else ("M", None, None, cod, None)
+    cod = item.get("codigoGrupo")
+    g = servico.get(cod)
+    return ("S", g[0], limpar(g[1]), cod, limpar(g[2])) if g else ("S", None, None, cod, None)
+
+
+def agregar_mes(ano, mes, uf, material, servico):
+    ini = date(ano, mes, 1)
+    fim = date(ano, mes, calendar.monthrange(ano, mes)[1])
+    params = {"dataInclusaoPncpInicial": ini.isoformat(), "dataInclusaoPncpFinal": fim.isoformat()}
+    acc = defaultdict(lambda: {"itens": 0, "valor_estimado": 0.0, "compras": set()})
+    n = descartados = 0
+    for it in paginas(ITENS, params):
+        n += 1
+        tipo, cc, cn, sc, sn = categoria(it, material, servico)
+        chave = (ini.isoformat(), uf.get(str(it.get("unidadeOrgaoCodigoUnidade"))), tipo, cc, cn, sc, sn)
+        a = acc[chave]
+        a["itens"] += 1
+        a["compras"].add(it.get("idCompra"))
+        v = it.get("valorTotal") or 0
+        if v > VALOR_MAX_ITEM:
+            descartados += 1
+        else:
+            a["valor_estimado"] += v
+    linhas = [dict(zip(("mes", "uf", "tipo", "cod_categoria", "categoria", "cod_subcategoria", "subcategoria"), k),
+                   itens=a["itens"], compras=len(a["compras"]), valor_estimado=round(a["valor_estimado"], 2))
+              for k, a in acc.items()]
+    print(f"{ini:%Y-%m}: {n} itens -> {len(linhas)} linhas agregadas "
+          f"({descartados} valores acima de R$ {VALOR_MAX_ITEM:,.0f} fora da soma)", flush=True)
+    return linhas
+
+
+def supabase():
+    url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1"
+    key = os.environ["SUPABASE_KEY"]
+    return url, {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+
+def gravar_catalogo(material, servico):
+    """Nomes das categorias numa tabela à parte: repetidos nas ~7 mil linhas/mês, triplicariam o espaço."""
+    linhas = ([{"tipo": "M", "cod_subcategoria": c, "subcategoria": limpar(n), "cod_categoria": g,
+                "categoria": limpar(gn)} for c, (g, gn, n) in material.items()]
+              + [{"tipo": "S", "cod_subcategoria": c, "subcategoria": limpar(n), "cod_categoria": g,
+                  "categoria": limpar(gn)} for c, (g, gn, n) in servico.items()])
+    url, head = supabase()
+    requests.post(f"{url}/dim_catalogo_compras", json=linhas, timeout=120,
+                  headers={**head, "Prefer": "resolution=merge-duplicates"}).raise_for_status()
+
+
+def gravar(mes, linhas):
+    """Substitui o mês inteiro: rodar de novo o mesmo mês não duplica."""
+    url, head = supabase()
+    colunas = ("mes", "uf", "tipo", "cod_subcategoria", "itens", "compras", "valor_estimado")
+    linhas = [{k: x[k] for k in colunas} for x in linhas]
+    requests.delete(f"{url}/gold_compras_mensal", params={"mes": f"eq.{mes}"}, headers=head,
+                    timeout=60).raise_for_status()
+    for i in range(0, len(linhas), 1000):
+        requests.post(f"{url}/gold_compras_mensal", json=linhas[i:i + 1000], headers=head,
+                      timeout=120).raise_for_status()
+
+
+def meses(de, ate):
+    a, m = de
+    while (a, m) <= ate:
+        yield a, m
+        a, m = (a + 1, 1) if m == 12 else (a, m + 1)
+
+
+def ano_mes(s):
+    d = datetime.strptime(s, "%Y-%m")
+    return d.year, d.month
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    hoje = datetime.now(BRT).date()
+    anterior = (hoje.year - (hoje.month == 1), 12 if hoje.month == 1 else hoje.month - 1)
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--de", type=ano_mes, default=anterior, help="AAAA-MM (padrão: mês passado)")
+    ap.add_argument("--ate", type=ano_mes, default=(hoje.year, hoje.month), help="AAAA-MM (padrão: mês atual)")
+    ap.add_argument("--dry-run", action="store_true", help="não grava no Supabase; salva CSV")
+    ap.add_argument("--csv", default="compras_mensal.csv")
+    a = ap.parse_args()
+
+    uf, material, servico = dimensoes()
+    if not a.dry_run:
+        gravar_catalogo(material, servico)
+    todas = []
+    for ano, mes in meses(a.de, a.ate):
+        linhas = agregar_mes(ano, mes, uf, material, servico)
+        if a.dry_run:
+            todas += linhas
+        else:
+            gravar(f"{ano}-{mes:02d}-01", linhas)  # grava mês a mês: se cair no meio, o que veio fica
+    if a.dry_run and todas:
+        with open(a.csv, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=list(todas[0]))
+            w.writeheader()
+            w.writerows(todas)
+        print(f"{len(todas)} linhas em {a.csv}")
