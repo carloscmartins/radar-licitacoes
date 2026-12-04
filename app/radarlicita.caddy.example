@@ -1,10 +1,11 @@
 # Bloco do radar para o Caddy do FleetOps (proxy único da VPS, que também serve o CrewPass).
-# Copie para a configuração dele (ver DEPLOY.md, passo 5) e troque COLE_O_HASH_AQUI pelo hash
-# gerado com: docker run --rm -it caddy:2 caddy hash-password
+# Copie para ~/caddy-sites/radarlicita.caddy e recarregue o Caddy (ver DEPLOY.md, passo 5).
+# Site aberto ao público (os dados são públicos, do PNCP). Para exigir login de novo, descomente o
+# basic_auth e troque COLE_O_HASH_AQUI pelo hash de: docker run --rm -it caddy:2 caddy hash-password
 radarlicita.nordicusbot.com.br {
-	basic_auth {
-		carlos COLE_O_HASH_AQUI
-	}
+	# basic_auth {
+	# 	carlos COLE_O_HASH_AQUI
+	# }
 	reverse_proxy radar-licitacoes:8501
 	encode gzip
 }

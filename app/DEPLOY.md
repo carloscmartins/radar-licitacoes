@@ -66,14 +66,14 @@ docker compose logs --tail 20 radar
 ```bash
 mkdir -p ~/caddy-sites
 cp ~/radar-licitacoes/app/radarlicita.caddy.example ~/caddy-sites/radarlicita.caddy
-docker run --rm -it caddy:2 caddy hash-password       # senha de acesso ao site, duas vezes
-nano ~/caddy-sites/radarlicita.caddy                  # cole o hash no lugar de COLE_O_HASH_AQUI
 cd ~/fleetops
 docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile
 docker compose exec caddy caddy reload   --config /etc/caddy/Caddyfile
 ```
-O Caddy emite o certificado em ~1 minuto. Abra `https://radarlicita.nordicusbot.com.br`
-(login `carlos` + a senha do hash).
+O Caddy emite o certificado em ~1 minuto. Abra `https://radarlicita.nordicusbot.com.br`.
+O site é **aberto** (dados públicos do PNCP). Para exigir login, descomente o `basic_auth` no
+`radarlicita.caddy` e cole o hash de `docker run --rm -it caddy:2 caddy hash-password`.
+Aberto, qualquer visitante pode mandar ler editais (espaço no Supabase, CPU da VPS, limite do OpenRouter).
 
 Pré-requisito: o FleetOps já com o `import /etc/caddy/sites/*.caddy` (commit "Caddy: importa sites
 extras da VPS" no repositório FleetMobile) e o Caddy recriado com a pasta montada.
