@@ -57,5 +57,10 @@ docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.
       **busca híbrida** (pgvector + full-text português com peso por raridade e bônus de expressão, fusão RRF):
       só embeddings erravam "atestado", "validade da proposta", "prazo de entrega" num edital real.
       Usuário `radar_rag` grava só `edital_chunks`/`edital_indexacao`. LLM: OpenRouter (Gemma 4 31B free + reserva).
+- [ ] **PCA (Plano de Contratações Anual)**: o que cada órgão pretende comprar no ano (art. 12, VII, Lei 14.133).
+      Fonte: API de consulta do PNCP (`/v1/pca/`, `/v1/pca/atualizacao`, `/v1/pca/usuario`); federais também em
+      `modulo-pgc` da API dadosabertos.compras.gov.br. Ideia: alerta "vai sair licitação disso" com as mesmas
+      palavras. Testar a API antes (em 03/12/2026 `/v1/pca/atualizacao` deu 500). Plano não obriga a compra
+      e municípios pequenos publicam pouco.
 - [ ] Servidor MCP com `buscar_licitacoes` e `perguntar_edital`
 - [ ] README com diagrama da arquitetura
