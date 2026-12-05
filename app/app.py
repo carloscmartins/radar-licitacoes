@@ -138,6 +138,7 @@ MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "
 AZUL = "#257de0"                                     # série única: uma cor só, sem legenda
 ANOS_CORES = ["#257de0", "#f47230", "#00b894"]       # 3 primeiros slots categóricos (validados juntos)
 RAMPA_AZUL = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+SEM_CATEGORIA = "Sem categoria no catálogo"
 MEDIDAS = {"Valor estimado (R$)": "valor_estimado", "Itens": "itens",
            "Licitações com o item": "compras"}
 
@@ -148,7 +149,7 @@ def carregar_mercado() -> pd.DataFrame:
         m = pd.read_sql(text("select * from gold_compras_categoria"), c)
     m["mes"] = pd.to_datetime(m["mes"])
     m["regiao"] = m["uf"].map(REGIAO).fillna("Sem UF")
-    m["categoria"] = m["categoria"].fillna("Sem categoria no catálogo")
+    m["categoria"] = m["categoria"].fillna(SEM_CATEGORIA)
     m["subcategoria"] = m["subcategoria"].fillna("Sem classificação")
     return m
 
@@ -204,11 +205,21 @@ with aba_mercado:
         k1, k2, k3 = st.columns(3)
         k1.metric("Valor estimado", brl(m["valor_estimado"].sum()))
         k2.metric("Itens", _fmt(m["itens"].sum(), "itens"))
-        k3.metric("Categorias com compra", m["categoria"].nunique())
+        k3.metric("Categorias com compra", m.loc[m["categoria"] != SEM_CATEGORIA, "categoria"].nunique())
 
         # --- O quê
         st.subheader("O que mais compra")
-        por_cat = m.groupby("categoria", as_index=False)[col].sum().nlargest(15, col)
+        # Itens sem código do catálogo (o órgão não classificou): em 2024 eram a maior parte do VALOR (obras,
+        # locação de veículos, engenharia), em 2025 ~10% e em 2026 ~0%. Não há como recuperar a categoria
+        # pela API: ficam fora do ranking, com aviso de quanto pesam no período.
+        sem = m[m["categoria"] == SEM_CATEGORIA]
+        pct_sem = 100 * sem[col].sum() / m[col].sum() if m[col].sum() else 0
+        if pct_sem >= 5:
+            st.warning(f"**{pct_sem:.0f}%** ({rotulo.lower()}) do período está em itens **sem categoria no "
+                       "catálogo**: o órgão não classificou o item (comum até 2024, sobretudo obras e serviços "
+                       "grandes). Eles ficam fora do ranking abaixo, mas entram em região e sazonalidade.")
+        por_cat = (m[m["categoria"] != SEM_CATEGORIA]
+                   .groupby("categoria", as_index=False)[col].sum().nlargest(15, col))
         st.plotly_chart(_barras(por_cat, "categoria", col, rotulo, f"Top 15 categorias — {rotulo}"),
                         use_container_width=True)
         escolha = st.selectbox("Detalhar uma categoria (também filtra a sazonalidade abaixo)",
@@ -257,7 +268,7 @@ with aba_mercado:
         # Mapa de calor: em que mês cada categoria concentra as compras (% do total do ano da categoria),
         # para comparar o "quando" entre categorias de tamanhos muito diferentes.
         base = m[m["mes"] < corrente]
-        top = base.groupby("categoria")[col].sum().nlargest(12).index
+        top = base[base["categoria"] != SEM_CATEGORIA].groupby("categoria")[col].sum().nlargest(12).index
         calor = (base[base["categoria"].isin(top)]
                  .assign(mês=lambda d: d["mes"].dt.month)
                  .groupby(["categoria", "mês"])[col].sum().unstack(fill_value=0)

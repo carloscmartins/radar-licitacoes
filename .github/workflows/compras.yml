@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       de:
-        description: "Mês inicial AAAA-MM (vazio = mês passado). Carga histórica: um ano por vez (~2,5 h)"
+        description: "Mês inicial AAAA-MM (vazio = mês passado). ~5 min por mês: até ~60 meses numa execução"
         type: string
         default: ""
       ate:
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 350           # limite do Actions é 6 h; um mês leva ~12 min
+    timeout-minutes: 350           # limite do Actions é 6 h; um mês leva ~5 min (dia a dia)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

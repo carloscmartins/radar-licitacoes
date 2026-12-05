@@ -2,9 +2,9 @@
 
 Lê os ITENS das contratações (Lei 14.133) da API de dados abertos do Compras.gov.br e grava só
 agregados por mês × UF × categoria do catálogo (CATMAT/CATSER). Item a item não cabe no Supabase free:
-são ~180 mil itens por mês (~7 mil linhas agregadas). Um mês leva ~12 min (~360 páginas de 500).
+são ~180 mil itens por mês (~7 mil linhas agregadas). Um mês leva ~5 min (consulta dia a dia).
 
-Uso:  python coletor_compras.py --de 2024-01 --ate 2024-12   # carga histórica: um ano por vez (~2,5 h)
+Uso:  python coletor_compras.py --de 2024-01 --ate 2024-12   # carga histórica (~5 min por mês)
       python coletor_compras.py --de 2026-11 --ate 2026-11 --dry-run   # só gera CSV local
       python coletor_compras.py                                         # mês passado e o atual
 Env:  SUPABASE_URL, SUPABASE_KEY (service_role) — não precisa no --dry-run
@@ -86,13 +86,23 @@ def categoria(item, material, servico):
     return ("S", g[0], limpar(g[1]), cod, limpar(g[2])) if g else ("S", None, None, cod, None)
 
 
+def itens_do_mes(ano, mes):
+    """Itens incluídos no PNCP no mês, consultados DIA A DIA, por dois motivos medidos na API:
+    - dataInclusaoPncpFinal é EXCLUSIVA ("12 a 12" devolve 0; "12 a 13" devolve só o dia 12);
+    - a paginação fica lenta no fundo de janelas grandes (mês de 2024: pág. 1 em 2 s, pág. 300 em 28 s;
+      uma janela de um dia tem ~15 páginas e responde em décimos de segundo)."""
+    for dia in range(1, calendar.monthrange(ano, mes)[1] + 1):
+        d = date(ano, mes, dia)
+        yield from paginas(ITENS, {"dataInclusaoPncpInicial": d.isoformat(),
+                                   "dataInclusaoPncpFinal": date.fromordinal(d.toordinal() + 1).isoformat()})
+
+
 def agregar_mes(ano, mes, uf, material, servico):
     ini = date(ano, mes, 1)
-    fim = date(ano, mes, calendar.monthrange(ano, mes)[1])
-    params = {"dataInclusaoPncpInicial": ini.isoformat(), "dataInclusaoPncpFinal": fim.isoformat()}
     acc = defaultdict(lambda: {"itens": 0, "valor_estimado": 0.0, "compras": set()})
     n = descartados = 0
-    for it in paginas(ITENS, params):
+    sem_codigo = []                       # para o log: itens sem classe/grupo no catálogo
+    for it in itens_do_mes(ano, mes):
         n += 1
         tipo, cc, cn, sc, sn = categoria(it, material, servico)
         chave = (ini.isoformat(), uf.get(str(it.get("unidadeOrgaoCodigoUnidade"))), tipo, cc, cn, sc, sn)
@@ -104,11 +114,18 @@ def agregar_mes(ano, mes, uf, material, servico):
             descartados += 1
         else:
             a["valor_estimado"] += v
+            if cn is None:
+                sem_codigo.append((v, it.get("descricaoResumida") or ""))
     linhas = [dict(zip(("mes", "uf", "tipo", "cod_categoria", "categoria", "cod_subcategoria", "subcategoria"), k),
                    itens=a["itens"], compras=len(a["compras"]), valor_estimado=round(a["valor_estimado"], 2))
               for k, a in acc.items()]
+    total = sum(x["valor_estimado"] for x in linhas) or 1
+    v_sem = sum(v for v, _ in sem_codigo)
     print(f"{ini:%Y-%m}: {n} itens -> {len(linhas)} linhas agregadas "
-          f"({descartados} valores acima de R$ {VALOR_MAX_ITEM:,.0f} fora da soma)", flush=True)
+          f"({descartados} valores acima de R$ {VALOR_MAX_ITEM:,.0f} fora da soma; "
+          f"{len(sem_codigo)} itens sem categoria = {100 * v_sem / total:.0f}% do valor)", flush=True)
+    for v, desc in sorted(sem_codigo, reverse=True)[:3]:
+        print(f"    sem categoria: R$ {v:,.0f} | {desc[:80]}", flush=True)
     return linhas
 
 

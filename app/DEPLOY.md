@@ -49,9 +49,9 @@ grant select on gold_compras_mensal, dim_catalogo_compras, gold_compras_categori
 create policy leitura_radar on gold_compras_mensal  for select to radar_leitura using (true);
 create policy leitura_radar on dim_catalogo_compras for select to radar_leitura using (true);
 ```
-Carga histórica: rode o workflow **coleta-compras-gov** (Actions → Run workflow) **um ano por vez**,
-porque cada mês leva ~12 min e o Actions corta em 6 h: `2024-01` a `2024-12`, depois `2025-01` a `2025-12`,
-depois `2026-01` com "até" vazio. Depois disso ele refaz o mês passado e o atual toda segunda-feira.
+Carga histórica: rode o workflow **coleta-compras-gov** (Actions → Run workflow) com `de = 2025-01` e
+"até" vazio (~5 min por mês; o Actions corta em 6 h). Depois ele refaz o mês passado e o atual toda segunda.
+Antes de 2025 boa parte do VALOR está em itens sem categoria no catálogo (o app avisa e tira do ranking).
 
 ## 2. DNS (Cloudflare, onde está o nordicusbot.com.br)
 Registro **A** `radarlicita` → IP da VPS, com **Proxy status: DNS only** (nuvem **cinza**).
