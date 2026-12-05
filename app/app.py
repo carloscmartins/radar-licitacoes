@@ -155,7 +155,33 @@ def carregar_mercado() -> pd.DataFrame:
 
 
 def _fmt(v, coluna) -> str:
-    return brl(v) if coluna == "valor_estimado" else f"{v:,.0f}".replace(",", ".")
+    return brl(v) if coluna.startswith("valor") else f"{v:,.0f}".replace(",", ".")
+
+
+DEMAIS = "DEMAIS"   # linha que soma os fornecedores fora do top 30 do mês (ver coletor_compras.py)
+
+
+@st.cache_data(ttl=3600)
+def carregar_vencedores() -> pd.DataFrame | None:
+    """Vencedores por mês × categoria. None se a tabela ainda não existe (schema/policy não aplicados)."""
+    try:
+        with engine().connect() as c:
+            v = pd.read_sql(text("select * from gold_vencedores_categoria"), c)
+    except Exception:
+        return None
+    v["mes"] = pd.to_datetime(v["mes"])
+    v["categoria"] = v["categoria"].fillna(SEM_CATEGORIA)
+    return v
+
+
+def _doc(cnpj: str) -> str:
+    """CNPJ formatado; CPF (pessoa física) mascarado: é dado pessoal mesmo sendo público."""
+    d = "".join(ch for ch in str(cnpj) if ch.isdigit())
+    if len(d) == 14:
+        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
+    if len(d) == 11:
+        return f"***.{d[3:6]}.{d[6:9]}-**"
+    return str(cnpj)
 
 
 def _barras(dados, eixo, coluna, rotulo, titulo, altura=None):
@@ -229,6 +255,48 @@ with aba_mercado:
             por_sub = foco.groupby("subcategoria", as_index=False)[col].sum().nlargest(15, col)
             st.plotly_chart(_barras(por_sub, "subcategoria", col, rotulo, f"{escolha}: o que mais compra dentro dela"),
                             use_container_width=True)
+
+        # --- Quem vende (itens homologados: o próprio item traz o fornecedor vencedor)
+        venc = carregar_vencedores()
+        if venc is not None and not venc.empty:
+            st.subheader("Quem mais vende" + ("" if escolha == "Todas" else f" — {escolha}"))
+            v = venc[(venc["mes"].dt.date >= de) & (venc["mes"].dt.date <= ate)]
+            if tipo != "Tudo":
+                v = v[v["tipo"] == tipo[0]]
+            if escolha != "Todas":
+                v = v[v["categoria"] == escolha]
+            total_h = v["valor_homologado"].sum()
+            forn = (v[v["cnpj"] != DEMAIS]
+                    .groupby("cnpj", as_index=False)
+                    .agg(fornecedor=("fornecedor", "first"), itens=("itens", "sum"),
+                         licitacoes=("compras", "sum"), valor_homologado=("valor_homologado", "sum"))
+                    .nlargest(10, "valor_homologado"))
+            if total_h > 0 and not forn.empty:
+                forn["documento"] = forn["cnpj"].map(_doc)
+                # nome + documento no eixo: dois fornecedores com o mesmo nome não viram uma barra só
+                forn["rotulo"] = [f"{(f or '?')[:34]} · {d[-8:]}" for f, d in zip(forn["fornecedor"], forn["documento"])]
+                top3 = 100 * forn["valor_homologado"].head(3).sum() / total_h
+                h1, h2, h3 = st.columns(3)
+                h1.metric("Valor homologado", brl(total_h))
+                h2.metric("Os 3 maiores ficam com", f"{top3:.0f}%",
+                          help="Acima de ~50%: mercado concentrado em poucas empresas.")
+                n_forn = int(v.loc[v["cnpj"] != DEMAIS, "cnpj"].nunique() + v.loc[v["cnpj"] == DEMAIS, "fornecedores"].sum())
+                h3.metric("Fornecedores (aprox.)", f"{n_forn:,}".replace(",", "."),
+                          help="Soma por mês: quem vendeu em vários meses conta mais de uma vez entre os 'demais'.")
+                st.plotly_chart(_barras(forn, "rotulo", "valor_homologado", "Valor homologado (R$)",
+                                        "Top 10 fornecedores por valor homologado"), use_container_width=True)
+                st.dataframe(
+                    forn[["documento", "fornecedor", "itens", "licitacoes", "valor_homologado"]],
+                    use_container_width=True, hide_index=True,
+                    column_config={"documento": "CNPJ", "fornecedor": "Fornecedor", "itens": "Itens ganhos",
+                                   "licitacoes": "Licitações",
+                                   "valor_homologado": st.column_config.NumberColumn("Valor homologado (R$)", format="%.2f")})
+                st.caption("Valor **homologado** (resultado da licitação), só de itens já homologados: os meses "
+                           "recentes ficam incompletos. Sem recorte por região. Guardamos os 30 maiores fornecedores "
+                           "de cada categoria por mês; os demais entram no total, mas não no ranking."
+                           + (" O filtro de região não se aplica a esta parte." if regioes else ""))
+            else:
+                st.caption("Ainda sem itens homologados para este recorte.")
 
         # --- Onde
         st.subheader("Onde compra" + ("" if escolha == "Todas" else f" — {escolha}"))

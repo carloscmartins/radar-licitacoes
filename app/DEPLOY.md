@@ -49,6 +49,11 @@ grant select on gold_compras_mensal, dim_catalogo_compras, gold_compras_categori
 create policy leitura_radar on gold_compras_mensal  for select to radar_leitura using (true);
 create policy leitura_radar on dim_catalogo_compras for select to radar_leitura using (true);
 ```
+Vencedores por categoria (rode o `schema.sql` de novo antes; cria `gold_vencedores_mensal` e a view):
+```sql
+grant select on gold_vencedores_mensal, gold_vencedores_categoria to radar_leitura;
+create policy leitura_radar on gold_vencedores_mensal for select to radar_leitura using (true);
+```
 Carga histórica: rode o workflow **coleta-compras-gov** (Actions → Run workflow) com `de = 2024-01` e
 "até" vazio. Cada mês vira um job (4 em paralelo, ~15-30 min cada): ~3-4 h no total. Mês que falhar
 pode ser rodado sozinho (de = até = AAAA-MM). Depois ele refaz o mês passado e o atual toda segunda.

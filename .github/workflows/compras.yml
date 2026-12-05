@@ -1,11 +1,12 @@
 name: coleta-compras-gov
 on:
   schedule:
-    - cron: "37 9 * * 1"          # segunda, 6h37 em Brasília: refaz o mês passado e o atual
+    - cron: "37 9 * * 1"          # segunda, 6h37 em Brasília: refaz os 2 meses anteriores e o atual
+                                  # (o vencedor só aparece no item depois da homologação)
   workflow_dispatch:
     inputs:
       de:
-        description: "Mês inicial AAAA-MM (vazio = mês passado)"
+        description: "Mês inicial AAAA-MM (vazio = 2 meses atrás)"
         type: string
         default: ""
       ate:
@@ -27,9 +28,10 @@ jobs:
           import json, os
           from datetime import datetime, timedelta, timezone
           hoje = (datetime.now(timezone.utc) - timedelta(hours=3)).date()       # Brasília
-          ant = (hoje.year - (hoje.month == 1), 12 if hoje.month == 1 else hoje.month - 1)
+          a0, m0 = hoje.year, hoje.month - 2                                    # = JANELA_MESES do coletor
+          inicio = (a0 - 1, m0 + 12) if m0 < 1 else (a0, m0)
           ler = lambda s, padrao: tuple(map(int, s.split("-"))) if s else padrao
-          a, m = ler(os.environ["DE"], ant)
+          a, m = ler(os.environ["DE"], inicio)
           fim = ler(os.environ["ATE"], (hoje.year, hoje.month))
           meses = []
           while (a, m) <= fim:
@@ -38,7 +40,7 @@ jobs:
           print("lista=" + json.dumps(meses))
           EOF
         env:
-          DE: ${{ inputs.de }}      # vazio no agendamento -> mês passado e atual
+          DE: ${{ inputs.de }}      # vazio no agendamento -> 2 meses atrás até o atual
           ATE: ${{ inputs.ate }}
 
   coletar:

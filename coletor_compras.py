@@ -26,6 +26,9 @@ BRT = ZoneInfo("America/Sao_Paulo")
 # sozinho distorce o total de uma categoria inteira. O item continua contado em "itens".
 VALOR_MAX_ITEM = 500_000_000
 PASSADAS = (400, 300)   # tamanhos de página das duas passadas por dia (ver itens_do_mes)
+TOP_VENCEDORES = 30     # fornecedores guardados por categoria e mês (o resto vira "Demais fornecedores")
+DEMAIS = "DEMAIS"       # cnpj da linha que soma os fornecedores fora do top
+JANELA_MESES = 2        # execução sem --de refaz os 2 meses anteriores + o atual (resultados chegam depois)
 
 
 def get(caminho, params):
@@ -113,9 +116,35 @@ def itens_do_mes(ano, mes, stats):
         yield from do_dia.values()
 
 
+def top_vencedores(venc, mes):
+    """Por (tipo, categoria): os TOP_VENCEDORES fornecedores por valor homologado + uma linha "demais".
+    Todos os fornecedores de todas as categorias não caberiam no Supabase free."""
+    por_cat = defaultdict(list)
+    for (tipo, cod_cat, cnpj), a in venc.items():
+        por_cat[(tipo, cod_cat)].append((cnpj, a))
+    linhas = []
+    for (tipo, cod_cat), lista in por_cat.items():
+        lista.sort(key=lambda x: x[1]["valor"], reverse=True)
+        base = {"mes": mes, "tipo": tipo, "cod_categoria": cod_cat}
+        for cnpj, a in lista[:TOP_VENCEDORES]:
+            linhas.append({**base, "cnpj": cnpj, "fornecedor": a["nome"], "fornecedores": 1, "itens": a["itens"],
+                           "compras": len(a["compras"]), "valor_homologado": round(a["valor"], 2)})
+        resto = lista[TOP_VENCEDORES:]
+        if resto:
+            linhas.append({**base, "cnpj": DEMAIS, "fornecedor": "Demais fornecedores", "fornecedores": len(resto),
+                           "itens": sum(a["itens"] for _, a in resto),
+                           "compras": len(set().union(*(a["compras"] for _, a in resto))),
+                           "valor_homologado": round(sum(a["valor"] for _, a in resto), 2)})
+    return linhas
+
+
 def agregar_mes(ano, mes, uf, material, servico):
+    """Devolve (linhas de gold_compras_mensal, linhas de gold_vencedores_mensal) do mês."""
     ini = date(ano, mes, 1)
     acc = defaultdict(lambda: {"itens": 0, "valor_estimado": 0.0, "compras": set()})
+    # vencedores: o item homologado já traz o fornecedor (codFornecedor) e o valor do resultado,
+    # no mesmo registro que tem a categoria — sem chamada extra à API de resultados
+    venc = defaultdict(lambda: {"nome": None, "itens": 0, "valor": 0.0, "compras": set()})
     n = descartados = 0
     sem_codigo = []                       # para o log: itens sem classe/grupo no catálogo
     stats = {"recebidos": 0, "extras": 0}
@@ -133,6 +162,14 @@ def agregar_mes(ano, mes, uf, material, servico):
             a["valor_estimado"] += v
             if cn is None:
                 sem_codigo.append((v, it.get("descricaoResumida") or ""))
+        fornecedor = it.get("codFornecedor")
+        vr = it.get("valorTotalResultado") or 0
+        if fornecedor and 0 < vr <= VALOR_MAX_ITEM:
+            b = venc[(tipo, cc, str(fornecedor))]
+            b["nome"] = b["nome"] or " ".join((it.get("nomeFornecedor") or "").split())
+            b["itens"] += 1
+            b["valor"] += vr
+            b["compras"].add(it.get("idCompra"))
     linhas = [dict(zip(("mes", "uf", "tipo", "cod_categoria", "categoria", "cod_subcategoria", "subcategoria"), k),
                    itens=a["itens"], compras=len(a["compras"]), valor_estimado=round(a["valor_estimado"], 2))
               for k, a in acc.items()]
@@ -144,7 +181,11 @@ def agregar_mes(ano, mes, uf, material, servico):
           f"{len(sem_codigo)} itens sem categoria = {100 * v_sem / total:.0f}% do valor)", flush=True)
     for v, desc in sorted(sem_codigo, reverse=True)[:3]:
         print(f"    sem categoria: R$ {v:,.0f} | {desc[:80]}", flush=True)
-    return linhas
+    vencedores = top_vencedores(venc, ini.isoformat())
+    homologado = sum(b["itens"] for b in venc.values())
+    print(f"    vencedores: {homologado} itens homologados, {len({k[2] for k in venc})} fornecedores "
+          f"-> {len(vencedores)} linhas (top {TOP_VENCEDORES} por categoria + demais)", flush=True)
+    return linhas, vencedores
 
 
 def supabase():
@@ -164,16 +205,18 @@ def gravar_catalogo(material, servico):
                   headers={**head, "Prefer": "resolution=merge-duplicates"}).raise_for_status()
 
 
-def gravar(mes, linhas):
-    """Substitui o mês inteiro: rodar de novo o mesmo mês não duplica."""
+def _substituir_mes(tabela, mes, linhas):
+    """Apaga o mês e grava de novo: rodar o mesmo mês outra vez não duplica."""
     url, head = supabase()
-    colunas = ("mes", "uf", "tipo", "cod_subcategoria", "itens", "compras", "valor_estimado")
-    linhas = [{k: x[k] for k in colunas} for x in linhas]
-    requests.delete(f"{url}/gold_compras_mensal", params={"mes": f"eq.{mes}"}, headers=head,
-                    timeout=60).raise_for_status()
+    requests.delete(f"{url}/{tabela}", params={"mes": f"eq.{mes}"}, headers=head, timeout=60).raise_for_status()
     for i in range(0, len(linhas), 1000):
-        requests.post(f"{url}/gold_compras_mensal", json=linhas[i:i + 1000], headers=head,
-                      timeout=120).raise_for_status()
+        requests.post(f"{url}/{tabela}", json=linhas[i:i + 1000], headers=head, timeout=120).raise_for_status()
+
+
+def gravar(mes, linhas, vencedores):
+    colunas = ("mes", "uf", "tipo", "cod_subcategoria", "itens", "compras", "valor_estimado")
+    _substituir_mes("gold_compras_mensal", mes, [{k: x[k] for k in colunas} for x in linhas])
+    _substituir_mes("gold_vencedores_mensal", mes, vencedores)
 
 
 def meses(de, ate):
@@ -191,9 +234,12 @@ def ano_mes(s):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     hoje = datetime.now(BRT).date()
-    anterior = (hoje.year - (hoje.month == 1), 12 if hoje.month == 1 else hoje.month - 1)
+    # padrão: os 2 meses anteriores + o atual — o vencedor só aparece no item depois da homologação,
+    # semanas depois da publicação, então os meses recentes precisam ser refeitos
+    a0, m0 = hoje.year, hoje.month - JANELA_MESES
+    inicio = (a0 - 1, m0 + 12) if m0 < 1 else (a0, m0)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--de", type=ano_mes, default=anterior, help="AAAA-MM (padrão: mês passado)")
+    ap.add_argument("--de", type=ano_mes, default=inicio, help="AAAA-MM (padrão: 2 meses atrás)")
     ap.add_argument("--ate", type=ano_mes, default=(hoje.year, hoje.month), help="AAAA-MM (padrão: mês atual)")
     ap.add_argument("--dry-run", action="store_true", help="não grava no Supabase; salva CSV")
     ap.add_argument("--csv", default="compras_mensal.csv")
@@ -202,16 +248,19 @@ if __name__ == "__main__":
     uf, material, servico = dimensoes()
     if not a.dry_run:
         gravar_catalogo(material, servico)
-    todas = []
+    todas, todos_venc = [], []
     for ano, mes in meses(a.de, a.ate):
-        linhas = agregar_mes(ano, mes, uf, material, servico)
+        linhas, vencedores = agregar_mes(ano, mes, uf, material, servico)
         if a.dry_run:
             todas += linhas
+            todos_venc += vencedores
         else:
-            gravar(f"{ano}-{mes:02d}-01", linhas)  # grava mês a mês: se cair no meio, o que veio fica
-    if a.dry_run and todas:
-        with open(a.csv, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.DictWriter(f, fieldnames=list(todas[0]))
-            w.writeheader()
-            w.writerows(todas)
-        print(f"{len(todas)} linhas em {a.csv}")
+            gravar(f"{ano}-{mes:02d}-01", linhas, vencedores)  # mês a mês: se cair no meio, o que veio fica
+    if a.dry_run:
+        for nome, dados in ((a.csv, todas), (a.csv.replace(".csv", "_vencedores.csv"), todos_venc)):
+            if dados:
+                with open(nome, "w", newline="", encoding="utf-8-sig") as f:
+                    w = csv.DictWriter(f, fieldnames=list(dados[0]))
+                    w.writeheader()
+                    w.writerows(dados)
+                print(f"{len(dados)} linhas em {nome}")

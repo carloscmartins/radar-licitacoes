@@ -107,6 +107,30 @@ create table if not exists dim_catalogo_compras (
   primary key (tipo, cod_subcategoria)
 );
 
+-- GOLD (vencedores): quem ganhou, por mês × categoria (grupo de material / divisão de serviço).
+-- Vem do próprio item homologado (codFornecedor + valorTotalResultado). Só os 30 maiores fornecedores
+-- por categoria e mês; o resto soma numa linha cnpj = 'DEMAIS' (fornecedores = quantos eram).
+-- Sem UF: com ela a tabela não caberia no plano free.
+create table if not exists gold_vencedores_mensal (
+  mes date not null,
+  tipo char(1) not null check (tipo in ('M', 'S')),
+  cod_categoria int,                         -- null = item sem categoria no catálogo
+  cnpj text not null,                        -- CNPJ/CPF do fornecedor, ou 'DEMAIS'
+  fornecedor text,
+  fornecedores int not null default 1,
+  itens int not null,
+  compras int not null,                      -- licitações distintas
+  valor_homologado numeric                   -- soma de valorTotalResultado
+);
+create index if not exists gold_vencedores_mensal_mes_idx on gold_vencedores_mensal (mes);
+
+create or replace view gold_vencedores_categoria as
+select v.mes, v.tipo, v.cod_categoria, c.categoria, v.cnpj, v.fornecedor, v.fornecedores,
+       v.itens, v.compras, v.valor_homologado
+from gold_vencedores_mensal v
+left join (select distinct tipo, cod_categoria, categoria from dim_catalogo_compras) c
+  using (tipo, cod_categoria);
+
 -- O que a aba "O que o governo compra" lê
 create or replace view gold_compras_categoria as
 select g.mes, g.uf, g.tipo, d.cod_categoria, d.categoria, g.cod_subcategoria, d.subcategoria,
@@ -173,6 +197,8 @@ grant select on silver_contratacoes, gold_resumo_uf_modalidade, gold_arquivo_uf_
 grant select, insert, delete on gold_compras_mensal to service_role;   -- coletor_compras.py troca o mês inteiro
 grant select, insert, update on dim_catalogo_compras to service_role;
 grant select on gold_compras_categoria to service_role;
+grant select, insert, delete on gold_vencedores_mensal to service_role;
+grant select on gold_vencedores_categoria to service_role;
 
 -- Segurança: o Supabase expõe o schema public pela API REST com a chave anon.
 -- RLS ligado e sem policy para anon = a API pública não lê nem escreve nada.
@@ -185,7 +211,9 @@ alter table edital_indexacao           enable row level security;
 alter table alertas_enviados           enable row level security;
 alter table gold_compras_mensal        enable row level security;
 alter table dim_catalogo_compras       enable row level security;
+alter table gold_vencedores_mensal     enable row level security;
 -- views rodam com as permissões (e a RLS) de quem consulta, não do dono (Postgres 15+)
 alter view silver_contratacoes       set (security_invoker = true);
 alter view gold_resumo_uf_modalidade set (security_invoker = true);
 alter view gold_compras_categoria    set (security_invoker = true);
+alter view gold_vencedores_categoria set (security_invoker = true);
