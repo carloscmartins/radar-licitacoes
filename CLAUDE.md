@@ -45,9 +45,10 @@ docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.
 ## Status / próximos passos
 - [x] Semana 1: coleta no Supabase (projeto `hwyqyoatxqlzbxtrthfw`, pooler `aws-1-sa-east-1`) +
       GitHub Actions + Telegram. Carga inicial feita em 30/11/2026 (~27 mil abertas). Repo público.
-- [ ] **Agendamento do Actions não dispara** (nenhuma execução "schedule" em 30/11/2026; só manuais).
-      Proposta adiada pelo usuário: pg_cron + pg_net no Supabase chamando workflow_dispatch
-      (input `dias`), com token fine-grained (Actions: write) no Vault. Até lá, coleta manual.
+- [x] Agendamento do Actions: em 30/11/2026 não disparava; desde 04/12/2026 o coleta-pncp roda sozinho
+      ("Scheduled" às 08:03, 16:04 e 20:14, com atraso de ~1 h sobre o cron). Se voltar a falhar, plano B:
+      pg_cron + pg_net no Supabase chamando workflow_dispatch (token fine-grained Actions: write no Vault).
+- [ ] coleta-pncp #14 (04/12/2026 16:04) falhou após 1h55 — ver log (suspeita: 429/5xx repetidos do PNCP).
 - [x] App Streamlit validado localmente contra o Supabase (usuário `radar_leitura`).
 - [x] Deploy na VPS (30/11/2026): https://radarlicita.nordicusbot.com.br (aberto ao público desde 03/12/2026; antes, basic auth).
       Proxy = Caddy do FleetOps (proxy único da VPS, também serve o CrewPass); sites extras em
