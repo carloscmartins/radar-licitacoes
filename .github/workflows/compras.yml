@@ -5,28 +5,57 @@ on:
   workflow_dispatch:
     inputs:
       de:
-        description: "Mês inicial AAAA-MM (vazio = mês passado). ~5 min por mês: até ~60 meses numa execução"
+        description: "Mês inicial AAAA-MM (vazio = mês passado)"
         type: string
         default: ""
       ate:
         description: "Mês final AAAA-MM (vazio = mês atual)"
         type: string
         default: ""
-concurrency:
+concurrency:                      # uma coleta por vez: duas gravando o mesmo mês se atropelariam
   group: coleta-compras-gov
   cancel-in-progress: false
 jobs:
-  coletar:
+  meses:                          # transforma o período em uma lista de meses (um job por mês abaixo)
     runs-on: ubuntu-latest
-    timeout-minutes: 350           # limite do Actions é 6 h; um mês leva ~5 min (dia a dia)
+    outputs:
+      lista: ${{ steps.m.outputs.lista }}
+    steps:
+      - id: m
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          from datetime import datetime, timedelta, timezone
+          hoje = (datetime.now(timezone.utc) - timedelta(hours=3)).date()       # Brasília
+          ant = (hoje.year - (hoje.month == 1), 12 if hoje.month == 1 else hoje.month - 1)
+          ler = lambda s, padrao: tuple(map(int, s.split("-"))) if s else padrao
+          a, m = ler(os.environ["DE"], ant)
+          fim = ler(os.environ["ATE"], (hoje.year, hoje.month))
+          meses = []
+          while (a, m) <= fim:
+              meses.append(f"{a}-{m:02d}")
+              a, m = (a + 1, 1) if m == 12 else (a, m + 1)
+          print("lista=" + json.dumps(meses))
+          EOF
+        env:
+          DE: ${{ inputs.de }}      # vazio no agendamento -> mês passado e atual
+          ATE: ${{ inputs.ate }}
+
+  coletar:
+    needs: meses
+    runs-on: ubuntu-latest
+    timeout-minutes: 120          # um mês leva ~15-30 min (dia a dia, 2 passadas; ver coletor_compras.py)
+    strategy:
+      fail-fast: false            # um mês que falha não cancela os outros; basta rodar ele de novo
+      max-parallel: 4             # gentileza com a API pública (sem 429 nos testes)
+      matrix:
+        mes: ${{ fromJSON(needs.meses.outputs.lista) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install requests
-      - run: python coletor_compras.py ${DE:+--de "$DE"} ${ATE:+--ate "$ATE"}
+      - run: python coletor_compras.py --de "${{ matrix.mes }}" --ate "${{ matrix.mes }}"
         env:
-          DE: ${{ inputs.de }}      # vazio no agendamento -> padrão do script
-          ATE: ${{ inputs.ate }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

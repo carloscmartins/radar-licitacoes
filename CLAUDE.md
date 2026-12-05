@@ -62,10 +62,12 @@ docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.
 - [ ] Aba **"O que o governo compra"** (categoria, região, sazonalidade) — código pronto e testado com
       dados reais de nov/2026 (04/12/2026), falta: rodar schema.sql + passo 1c do DEPLOY, carga histórica
       um ano por vez (workflow `coleta-compras-gov`), deploy do app. Fonte: itens das contratações no
-      Compras.gov.br (`coletor_compras.py`, API dadosabertos.compras.gov.br, sem 429, 500/página, ~5 min/mês).
+      Compras.gov.br (`coletor_compras.py`, API dadosabertos.compras.gov.br, sem 429, ~15-30 min/mês).
+      **Paginação instável**: repete itens (1 item veio 1.725x e inflou PE em R$ 450 bi) e perde outros.
+      Por isso 2 passadas por dia (páginas de 400 e 300) + dedup por idCompraItem; workflow = 1 job por mês.
       Consulta DIA A DIA: `dataInclusaoPncpFinal` é EXCLUSIVA e páginas fundas de janela grande levam ~25 s.
       Itens sem código no catálogo: ~90% do valor em 2024, ~10% em 2025, ~0% em 2026 — fora do ranking, com aviso.
-      jan-jun/2024 gravados no método antigo (sem o último dia de cada mês): mantidos como histórico.
+      Tudo gravado antes de 05/12/2026 tem duplicatas/faltas: recoletar de 2024-01 em diante.
       Só agregados mês × UF × subcategoria (`gold_compras_mensal`, ~7 mil linhas/mês) + nomes em
       `dim_catalogo_compras`; view `gold_compras_categoria`. Categoria = grupo de material (CATMAT) / divisão
       de serviço (CATSER). `itemCategoriaNome` da API é lixo (tudo "Informática"): não usar. UF vem do

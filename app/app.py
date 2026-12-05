@@ -233,7 +233,8 @@ with aba_mercado:
         # --- Onde
         st.subheader("Onde compra" + ("" if escolha == "Todas" else f" — {escolha}"))
         g1, g2 = st.columns([1, 2])
-        por_reg = foco.groupby("regiao", as_index=False)[col].sum().query(f"{col} > 0")
+        # "Sem UF" (UASG fora do cadastro) é residual e virava uma barra vazia no gráfico
+        por_reg = foco[foco["regiao"] != "Sem UF"].groupby("regiao", as_index=False)[col].sum()
         g1.plotly_chart(_barras(por_reg, "regiao", col, rotulo, "Por região", altura=320),
                         use_container_width=True)
         por_uf = foco.dropna(subset=["uf"]).groupby("uf", as_index=False)[col].sum().nlargest(15, col)
