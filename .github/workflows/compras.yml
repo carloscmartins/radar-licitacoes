@@ -46,7 +46,7 @@ jobs:
   coletar:
     needs: meses
     runs-on: ubuntu-latest
-    timeout-minutes: 120          # um mês leva ~15-30 min (dia a dia, 2 passadas; ver coletor_compras.py)
+    timeout-minutes: 300          # um mês leva 20 min a 1h15 no Actions (dia a dia, 2 passadas); limite é 6 h
     strategy:
       fail-fast: false            # um mês que falha não cancela os outros; basta rodar ele de novo
       max-parallel: 4             # gentileza com a API pública (sem 429 nos testes)

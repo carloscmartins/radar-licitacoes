@@ -131,6 +131,27 @@ from gold_vencedores_mensal v
 left join (select distinct tipo, cod_categoria, categoria from dim_catalogo_compras) c
   using (tipo, cod_categoria);
 
+-- GOLD (vencedores por produto): os 5 maiores fornecedores de cada produto do catálogo (PDM: "PÃO",
+-- "MACARRÃO") por mês. Base da aba "Para quem vender": "eu vendo farinha, quem ganha contratos de pão?".
+-- Nomes em tabelas à parte (repetidos em cada linha, dobrariam o espaço).
+create table if not exists dim_produto_compras (
+  cod_pdm int primary key,
+  produto text
+);
+create table if not exists dim_fornecedor (
+  cnpj text primary key,
+  fornecedor text
+);
+create table if not exists gold_vencedores_produto (
+  mes date not null,
+  cod_pdm int not null,
+  cnpj text not null,
+  itens int not null,
+  valor_homologado numeric
+);
+create index if not exists gold_vencedores_produto_pdm_idx on gold_vencedores_produto (cod_pdm, mes);
+create index if not exists gold_vencedores_produto_mes_idx on gold_vencedores_produto (mes);
+
 -- O que a aba "O que o governo compra" lê
 create or replace view gold_compras_categoria as
 select g.mes, g.uf, g.tipo, d.cod_categoria, d.categoria, g.cod_subcategoria, d.subcategoria,
@@ -199,6 +220,8 @@ grant select, insert, update on dim_catalogo_compras to service_role;
 grant select on gold_compras_categoria to service_role;
 grant select, insert, delete on gold_vencedores_mensal to service_role;
 grant select on gold_vencedores_categoria to service_role;
+grant select, insert, delete on gold_vencedores_produto to service_role;
+grant select, insert, update on dim_produto_compras, dim_fornecedor to service_role;
 
 -- Segurança: o Supabase expõe o schema public pela API REST com a chave anon.
 -- RLS ligado e sem policy para anon = a API pública não lê nem escreve nada.
@@ -212,6 +235,9 @@ alter table alertas_enviados           enable row level security;
 alter table gold_compras_mensal        enable row level security;
 alter table dim_catalogo_compras       enable row level security;
 alter table gold_vencedores_mensal     enable row level security;
+alter table gold_vencedores_produto    enable row level security;
+alter table dim_produto_compras        enable row level security;
+alter table dim_fornecedor             enable row level security;
 -- views rodam com as permissões (e a RLS) de quem consulta, não do dono (Postgres 15+)
 alter view silver_contratacoes       set (security_invoker = true);
 alter view gold_resumo_uf_modalidade set (security_invoker = true);

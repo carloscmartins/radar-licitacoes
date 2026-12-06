@@ -85,8 +85,8 @@ if so_abertas:
     agora = pd.Timestamp.now(tz="UTC")
     f = f[pd.to_datetime(f["data_encerramento"], utc=True) > agora]
 
-aba_painel, aba_lista, aba_rag, aba_mercado = st.tabs(
-    ["📊 Painel", "📋 Licitações", "💬 Pergunte ao edital", "📈 O que o governo compra"])
+aba_painel, aba_lista, aba_rag, aba_mercado, aba_vender = st.tabs(
+    ["📊 Painel", "📋 Licitações", "💬 Pergunte ao edital", "📈 O que o governo compra", "🤝 Para quem vender"])
 
 # ---------------- Painel ----------------
 with aba_painel:
@@ -176,8 +176,13 @@ def carregar_vencedores() -> pd.DataFrame | None:
 
 @st.cache_data(ttl=86400, show_spinner=False)  # cadastro muda pouco: 1 dia de cache por CNPJ
 def fornecedor_detalhes(cnpj: str) -> dict | None:
+    return _sicaf(cnpj)
+
+
+def _sicaf(cnpj: str) -> dict | None:
     """Cadastro do fornecedor no SICAF (API de dados abertos do Compras.gov.br), consultado na hora do
-    clique, sem guardar no Supabase. None se não encontrar. `ativo` é obrigatório na API."""
+    clique, sem guardar no Supabase. None se não encontrar. `ativo` é obrigatório na API.
+    Sem cache do Streamlit: também é chamada em threads (localização de vários fornecedores de uma vez)."""
     import requests
     url = "https://dadosabertos.compras.gov.br/modulo-fornecedor/1_consultarFornecedor"
     for ativo in ("true", "false"):
@@ -425,6 +430,141 @@ with aba_mercado:
                          column_config={"valor_estimado": st.column_config.NumberColumn("Valor (R$)", format="%.2f")})
             st.download_button("⬇️ Baixar CSV", tabela.to_csv(index=False).encode("utf-8-sig"),
                                "mercado.csv", "text/csv")
+
+# ---------------- Para quem vender: quem ganha contratos dos produtos que usam o que eu vendo ----------------
+# Fica ANTES do RAG no script (o RAG usa st.stop() em erro).
+@st.cache_data(ttl=3600)
+def carregar_produtos() -> pd.DataFrame | None:
+    """Produtos do catálogo (PDM) que já tiveram vencedor. None se a tabela ainda não existe."""
+    try:
+        with engine().connect() as c:
+            p = pd.read_sql(text("select cod_pdm, produto from dim_produto_compras"), c)
+    except Exception:
+        return None
+    p["busca"] = normalizar(p["produto"])
+    return p
+
+
+@st.cache_data(ttl=3600)
+def vencedores_produtos(cods: tuple, desde: date) -> pd.DataFrame:
+    """Linhas de gold_vencedores_produto dos produtos escolhidos no período, com nomes."""
+    sql = text("""
+        select v.mes, v.cod_pdm, p.produto, v.cnpj, f.fornecedor, v.itens, v.valor_homologado
+        from gold_vencedores_produto v
+        left join dim_fornecedor f using (cnpj)
+        left join dim_produto_compras p using (cod_pdm)
+        where v.cod_pdm = any(:cods) and v.mes >= :desde
+    """)
+    with engine().connect() as c:
+        return pd.read_sql(sql, c, params={"cods": list(cods), "desde": desde})
+
+
+def _localizar(cnpjs: list[str]) -> dict:
+    """SICAF de vários CNPJs em paralelo (~0,5 s cada); guarda na sessão para não consultar de novo."""
+    from concurrent.futures import ThreadPoolExecutor
+    guardados = st.session_state.setdefault("sicaf", {})
+    faltam = [c for c in cnpjs if c not in guardados]
+
+    def um(c):
+        try:
+            return c, _sicaf(c)
+        except Exception:
+            return c, None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        guardados.update(dict(ex.map(um, faltam)))
+    return guardados
+
+
+with aba_vender:
+    st.caption("Prospecção B2B: diga o que o **seu cliente** vende ao governo (ex.: você vende farinha → seus "
+               "clientes vendem pão, macarrão, biscoito). O radar lista as empresas que **ganharam licitações** "
+               "desses produtos: elas compram insumos para entregar. Fonte: itens homologados no Compras.gov.br "
+               "(federal e quem usa o sistema); guardamos os 5 maiores fornecedores de cada produto por mês.")
+    produtos = carregar_produtos()
+    if produtos is None or produtos.empty:
+        st.info("Os dados de vencedores por produto ainda não estão disponíveis (rode o schema.sql, as permissões "
+                "do DEPLOY.md e a coleta do Compras.gov.br).")
+    else:
+        c1, c2 = st.columns([3, 1])
+        termo = c1.text_input("O que o seu cliente vende ao governo?", placeholder="ex.: pão, macarrão, uniforme")
+        janela = c2.selectbox("Período", [6, 12, 24, 36], index=1, format_func=lambda n: f"últimos {n} meses")
+        t = normalizar(pd.Series([termo.strip()])).iloc[0] if termo.strip() else ""
+        if t:
+            # palavra inteira (aceita plural com "s"): "pão" não pode achar "TAMPÃO"
+            import re as _re
+            padrao = r"\b" + r"\s+".join(_re.escape(w) + "s?" for w in t.split()) + r"\b"
+            achados = produtos[produtos["busca"].str.contains(padrao, regex=True)].copy()
+            if achados.empty:
+                st.info("Nenhum produto do catálogo com esse nome. Tente o nome no singular ou mais genérico.")
+            else:
+                # nomes mais curtos primeiro: "PÃO" antes de "TORRADEIRA DE PÃO"
+                achados = achados.assign(n=achados["produto"].str.len()).sort_values("n").head(60)
+                rotulos = dict(zip(achados["produto"], achados["cod_pdm"]))
+                escolhidos = st.multiselect("Produtos do catálogo (ajuste a seleção)", list(rotulos),
+                                            default=list(rotulos)[:3])
+                if escolhidos:
+                    hoje = datetime.now(BRT).date()
+                    desde = (pd.Timestamp(hoje.year, hoje.month, 1) - pd.DateOffset(months=janela)).date()
+                    linhas = vencedores_produtos(tuple(rotulos[e] for e in escolhidos), desde)
+                    if linhas.empty:
+                        st.info("Nenhum vencedor desses produtos no período.")
+                    else:
+                        emp = (linhas.groupby("cnpj", as_index=False)
+                               .agg(fornecedor=("fornecedor", "first"), itens=("itens", "sum"),
+                                    valor_homologado=("valor_homologado", "sum"), ultimo=("mes", "max"),
+                                    produtos=("produto", lambda s: ", ".join(sorted(set(s.dropna())))))
+                               .sort_values("valor_homologado", ascending=False))
+                        emp["documento"] = emp["cnpj"].map(_doc)
+                        emp["ultimo"] = pd.to_datetime(emp["ultimo"]).dt.strftime("%m/%Y")
+                        k1, k2, k3 = st.columns(3)
+                        k1.metric("Empresas encontradas", f"{len(emp):,}".replace(",", "."))
+                        k2.metric("Itens ganhos", f"{int(emp['itens'].sum()):,}".replace(",", "."))
+                        k3.metric("Valor homologado", brl(emp["valor_homologado"].sum()))
+
+                        # localização: SICAF das 30 primeiras (CNPJ; CPF fica de fora)
+                        cnpjs = [c for c in emp["cnpj"].head(30) if len(str(c)) == 14 and str(c).isdigit()]
+                        if st.button(f"📍 Buscar cidade, porte e contato das {len(cnpjs)} primeiras (SICAF)"):
+                            with st.spinner("Consultando o SICAF…"):
+                                _localizar(cnpjs)
+                        sicaf = st.session_state.get("sicaf", {})
+                        if any(c in sicaf for c in emp["cnpj"]):
+                            info = lambda c, k: (sicaf.get(c) or {}).get(k)
+                            emp["uf"] = [info(c, "ufSigla") for c in emp["cnpj"]]
+                            emp["cidade"] = [info(c, "nomeMunicipio") for c in emp["cnpj"]]
+                            emp["porte"] = [info(c, "porteEmpresaNome") for c in emp["cnpj"]]
+                            emp["contato"] = [" · ".join(x for x in (info(c, "email"), info(c, "telefone")) if x)
+                                              for c in emp["cnpj"]]
+                            ufs = st.multiselect("Filtrar pela UF da empresa", sorted(emp["uf"].dropna().unique()))
+                            if ufs:
+                                emp = emp[emp["uf"].isin(ufs)]
+                        colunas = ["documento", "fornecedor", "produtos", "itens", "valor_homologado", "ultimo"]
+                        colunas += [c for c in ("uf", "cidade", "porte", "contato") if c in emp]
+                        st.dataframe(emp[colunas].head(100), use_container_width=True, hide_index=True,
+                                     column_config={"documento": "CNPJ", "fornecedor": "Empresa",
+                                                    "produtos": "Produtos que vendeu", "itens": "Itens ganhos",
+                                                    "valor_homologado": st.column_config.NumberColumn(
+                                                        "Valor homologado (R$)", format="%.2f"),
+                                                    "ultimo": "Última venda", "uf": "UF", "cidade": "Cidade",
+                                                    "porte": "Porte", "contato": "Contato comercial"})
+                        st.download_button("⬇️ Baixar lista (CSV)",
+                                           emp[colunas].to_csv(index=False).encode("utf-8-sig"),
+                                           "para_quem_vender.csv", "text/csv")
+
+                        so_cnpj = emp[emp["cnpj"].str.fullmatch(r"\d{14}")].head(30)
+                        if not so_cnpj.empty:
+                            por_rotulo = {f"{(n or '?')[:60]} · {_doc(c)}": c
+                                          for c, n in zip(so_cnpj["cnpj"], so_cnpj["fornecedor"])}
+                            s1, s2 = st.columns([4, 1])
+                            alvo = por_rotulo[s1.selectbox("Empresa", list(por_rotulo), key="vender_empresa",
+                                                           label_visibility="collapsed")]
+                            if s2.button("🔎 Ver detalhes", key="vender_detalhes", use_container_width=True):
+                                st.session_state["vender_aberto"] = alvo
+                            if st.session_state.get("vender_aberto") == alvo:
+                                with st.container(border=True), st.spinner("Consultando o cadastro (SICAF)…"):
+                                    mostrar_fornecedor(alvo)
+                        st.caption("Dados públicos do governo. Antes de contatar, confira a empresa no CNPJ e "
+                                   "respeite as regras de contato comercial (LGPD).")
+
 
 # ---------------- RAG: pergunte ao edital ----------------
 @st.cache_resource(show_spinner="Carregando o modelo de leitura (só na primeira vez)…")

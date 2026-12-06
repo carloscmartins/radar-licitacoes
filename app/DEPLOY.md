@@ -54,6 +54,13 @@ Vencedores por categoria (rode o `schema.sql` de novo antes; cria `gold_vencedor
 grant select on gold_vencedores_mensal, gold_vencedores_categoria to radar_leitura;
 create policy leitura_radar on gold_vencedores_mensal for select to radar_leitura using (true);
 ```
+Aba "Para quem vender" (vencedores por produto; rode o `schema.sql` de novo antes):
+```sql
+grant select on gold_vencedores_produto, dim_produto_compras, dim_fornecedor to radar_leitura;
+create policy leitura_radar on gold_vencedores_produto for select to radar_leitura using (true);
+create policy leitura_radar on dim_produto_compras    for select to radar_leitura using (true);
+create policy leitura_radar on dim_fornecedor         for select to radar_leitura using (true);
+```
 Carga histórica: rode o workflow **coleta-compras-gov** (Actions → Run workflow) com `de = 2024-01` e
 "até" vazio. Cada mês vira um job (4 em paralelo, ~15-30 min cada): ~3-4 h no total. Mês que falhar
 pode ser rodado sozinho (de = até = AAAA-MM). Depois ele refaz o mês passado e o atual toda segunda.

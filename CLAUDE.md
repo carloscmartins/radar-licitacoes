@@ -73,6 +73,11 @@ docs/               # glossario.md (jargão + campos do PNCP) e fluxo-licitacao.
       de serviço (CATSER). `itemCategoriaNome` da API é lixo (tudo "Informática"): não usar. UF vem do
       cadastro de UASGs. Cobertura: só quem usa o Compras.gov.br (federal + adesões), não o Brasil todo.
       Códigos de modalidade do Compras.gov.br ≠ PNCP (pregão 5×6, concorrência 3×4, dispensa 6×8).
+- [ ] Aba **"Para quem vender"** (prospecção B2B): "vendo farinha → quem ganha contratos de pão?". Vencedores
+      por produto do catálogo (PDM) em `gold_vencedores_produto` (top 5 por produto/mês, ~19 mil linhas/mês,
+      ~70-90 MB em 3 anos) + `dim_produto_compras` + `dim_fornecedor`. Cidade/porte/contato via SICAF na hora
+      (`/modulo-fornecedor/1_consultarFornecedor`). Consulta ao vivo por produto na API foi testada e é
+      inviável (timeout de 2 min). Só materiais; serviços ficam para depois.
 - [ ] **PCA (Plano de Contratações Anual)**: o que cada órgão pretende comprar no ano (art. 12, VII, Lei 14.133).
       Fonte: API de consulta do PNCP (`/v1/pca/`, `/v1/pca/atualizacao`, `/v1/pca/usuario`); federais também em
       `modulo-pgc` da API dadosabertos.compras.gov.br. Ideia: alerta "vai sair licitação disso" com as mesmas

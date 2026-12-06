@@ -32,6 +32,7 @@ VALOR_MAX_ITEM = 100_000_000
 VALOR_MAX_RESULTADO = 500_000_000
 PASSADAS = (400, 300)   # tamanhos de página das duas passadas por dia (ver itens_do_mes)
 TOP_VENCEDORES = 30     # fornecedores guardados por categoria e mês (o resto vira "Demais fornecedores")
+TOP_POR_PRODUTO = 5     # fornecedores guardados por produto (PDM) e mês, para a aba "Para quem vender"
 DEMAIS = "DEMAIS"       # cnpj da linha que soma os fornecedores fora do top
 JANELA_MESES = 2        # execução sem --de refaz os 2 meses anteriores + o atual (resultados chegam depois)
 
@@ -143,10 +144,29 @@ def top_vencedores(venc, mes):
     return linhas
 
 
+def top_por_produto(venc_pdm, mes):
+    """Por produto do catálogo (PDM): os TOP_POR_PRODUTO fornecedores por valor homologado.
+    Base da aba "Para quem vender" (quem ganha contratos de PÃO, MACARRÃO...). Sem linha "demais":
+    a pergunta é "quem vende isso", não "quanto do mercado"."""
+    por_pdm = defaultdict(list)
+    for (pdm, cnpj), a in venc_pdm.items():
+        por_pdm[pdm].append((cnpj, a))
+    linhas = []
+    for pdm, lista in por_pdm.items():
+        lista.sort(key=lambda x: x[1]["valor"], reverse=True)
+        linhas += [{"mes": mes, "cod_pdm": pdm, "cnpj": cnpj, "itens": a["itens"],
+                    "valor_homologado": round(a["valor"], 2)} for cnpj, a in lista[:TOP_POR_PRODUTO]]
+    return linhas
+
+
 def agregar_mes(ano, mes, uf, material, servico):
-    """Devolve (linhas de gold_compras_mensal, linhas de gold_vencedores_mensal) do mês."""
+    """Agrega o mês. Devolve dict com as linhas de cada tabela:
+    compras (gold_compras_mensal), vencedores (gold_vencedores_mensal), produtos (gold_vencedores_produto),
+    dim_produto e dim_fornecedor (nomes, para não repetir texto em cada linha)."""
     ini = date(ano, mes, 1)
     acc = defaultdict(lambda: {"itens": 0, "valor_estimado": 0.0, "compras": set()})
+    venc_pdm = defaultdict(lambda: {"itens": 0, "valor": 0.0})
+    nome_pdm, nome_forn = {}, {}
     # vencedores: o item homologado já traz o fornecedor (codFornecedor) e o valor do resultado,
     # no mesmo registro que tem a categoria — sem chamada extra à API de resultados
     venc = defaultdict(lambda: {"nome": None, "itens": 0, "valor": 0.0, "compras": set()})
@@ -177,6 +197,13 @@ def agregar_mes(ano, mes, uf, material, servico):
             b["itens"] += 1
             b["valor"] += vr
             b["compras"].add(it.get("idCompra"))
+            pdm = it.get("codigoPdm")
+            if pdm and str(pdm).isdigit():        # só materiais têm PDM (produto: PÃO, MACARRÃO...)
+                p = venc_pdm[(int(pdm), str(fornecedor))]
+                p["itens"] += 1
+                p["valor"] += vr
+                nome_pdm.setdefault(int(pdm), " ".join((it.get("nomePdm") or "").split()))
+                nome_forn.setdefault(str(fornecedor), b["nome"])
     linhas = [dict(zip(("mes", "uf", "tipo", "cod_categoria", "categoria", "cod_subcategoria", "subcategoria"), k),
                    itens=a["itens"], compras=len(a["compras"]), valor_estimado=round(a["valor_estimado"], 2))
               for k, a in acc.items()]
@@ -197,7 +224,13 @@ def agregar_mes(ano, mes, uf, material, servico):
     homologado = sum(b["itens"] for b in venc.values())
     print(f"    vencedores: {homologado} itens homologados, {len({k[2] for k in venc})} fornecedores "
           f"-> {len(vencedores)} linhas (top {TOP_VENCEDORES} por categoria + demais)", flush=True)
-    return linhas, vencedores
+    produtos = top_por_produto(venc_pdm, ini.isoformat())
+    usados = {x["cnpj"] for x in produtos}
+    print(f"    por produto: {len(nome_pdm)} produtos -> {len(produtos)} linhas (top {TOP_POR_PRODUTO} por produto)",
+          flush=True)
+    return {"compras": linhas, "vencedores": vencedores, "produtos": produtos,
+            "dim_produto": [{"cod_pdm": k, "produto": v} for k, v in nome_pdm.items()],
+            "dim_fornecedor": [{"cnpj": k, "fornecedor": v} for k, v in nome_forn.items() if k in usados]}
 
 
 def supabase():
@@ -225,10 +258,21 @@ def _substituir_mes(tabela, mes, linhas):
         requests.post(f"{url}/{tabela}", json=linhas[i:i + 1000], headers=head, timeout=120).raise_for_status()
 
 
-def gravar(mes, linhas, vencedores):
+def _upsert(tabela, linhas):
+    """Insere ou atualiza pela chave primária (nomes de produto e fornecedor)."""
+    url, head = supabase()
+    for i in range(0, len(linhas), 1000):
+        requests.post(f"{url}/{tabela}", json=linhas[i:i + 1000], timeout=120,
+                      headers={**head, "Prefer": "resolution=merge-duplicates"}).raise_for_status()
+
+
+def gravar(mes, r):
     colunas = ("mes", "uf", "tipo", "cod_subcategoria", "itens", "compras", "valor_estimado")
-    _substituir_mes("gold_compras_mensal", mes, [{k: x[k] for k in colunas} for x in linhas])
-    _substituir_mes("gold_vencedores_mensal", mes, vencedores)
+    _substituir_mes("gold_compras_mensal", mes, [{k: x[k] for k in colunas} for x in r["compras"]])
+    _substituir_mes("gold_vencedores_mensal", mes, r["vencedores"])
+    _upsert("dim_produto_compras", r["dim_produto"])      # nomes antes das linhas que os usam
+    _upsert("dim_fornecedor", r["dim_fornecedor"])
+    _substituir_mes("gold_vencedores_produto", mes, r["produtos"])
 
 
 def meses(de, ate):
@@ -260,16 +304,19 @@ if __name__ == "__main__":
     uf, material, servico = dimensoes()
     if not a.dry_run:
         gravar_catalogo(material, servico)
-    todas, todos_venc = [], []
+    acumulado = defaultdict(list)
     for ano, mes in meses(a.de, a.ate):
-        linhas, vencedores = agregar_mes(ano, mes, uf, material, servico)
+        r = agregar_mes(ano, mes, uf, material, servico)
         if a.dry_run:
-            todas += linhas
-            todos_venc += vencedores
+            for k, v in r.items():
+                acumulado[k] += v
         else:
-            gravar(f"{ano}-{mes:02d}-01", linhas, vencedores)  # mês a mês: se cair no meio, o que veio fica
+            gravar(f"{ano}-{mes:02d}-01", r)  # mês a mês: se cair no meio, o que veio fica
     if a.dry_run:
-        for nome, dados in ((a.csv, todas), (a.csv.replace(".csv", "_vencedores.csv"), todos_venc)):
+        sufixo = {"compras": "", "vencedores": "_vencedores", "produtos": "_produtos",
+                  "dim_produto": "_dim_produto", "dim_fornecedor": "_dim_fornecedor"}
+        for k, dados in acumulado.items():
+            nome = a.csv.replace(".csv", sufixo[k] + ".csv")
             if dados:
                 with open(nome, "w", newline="", encoding="utf-8-sig") as f:
                     w = csv.DictWriter(f, fieldnames=list(dados[0]))
