@@ -174,6 +174,51 @@ def carregar_vencedores() -> pd.DataFrame | None:
     return v
 
 
+@st.cache_data(ttl=86400, show_spinner=False)  # cadastro muda pouco: 1 dia de cache por CNPJ
+def fornecedor_detalhes(cnpj: str) -> dict | None:
+    """Cadastro do fornecedor no SICAF (API de dados abertos do Compras.gov.br), consultado na hora do
+    clique, sem guardar no Supabase. None se não encontrar. `ativo` é obrigatório na API."""
+    import requests
+    url = "https://dadosabertos.compras.gov.br/modulo-fornecedor/1_consultarFornecedor"
+    for ativo in ("true", "false"):
+        r = requests.get(url, params={"pagina": 1, "tamanhoPagina": 10, "cnpj": cnpj, "ativo": ativo}, timeout=30)
+        r.raise_for_status()
+        if r.json().get("resultado"):
+            return r.json()["resultado"][0]
+    return None
+
+
+def mostrar_fornecedor(cnpj: str):
+    try:
+        f = fornecedor_detalhes(cnpj)
+    except Exception as e:
+        st.warning(f"Não consegui consultar o cadastro agora ({type(e).__name__}). Tente de novo em instantes.")
+        return
+    if not f:
+        st.info("Fornecedor não encontrado no cadastro do SICAF.")
+        return
+    st.markdown(f"#### {f.get('nomeRazaoSocialFornecedor')}"
+                + (f"  \n_{f['nomeFantasia']}_" if f.get("nomeFantasia") else ""))
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Porte", f.get("porteEmpresaNome") or "—")
+    d2.metric("Local", f"{f.get('nomeMunicipio') or '—'}/{f.get('ufSigla') or '—'}")
+    d3.metric("Cadastro", ("ativo" if f.get("ativo") else "inativo")
+              + (" · habilitado" if f.get("statusHabilitacaoGeral") == "Sim" else ""),
+              help="Situação no SICAF; 'habilitado' = documentação de habilitação em dia.")
+    st.markdown(f"**Atividade principal (CNAE {f.get('codigoCnae') or '—'}):** {f.get('nomeCnae') or '—'}  \n"
+                f"**Natureza jurídica:** {f.get('naturezaJuridicaNome') or '—'}  \n"
+                f"**Contato comercial:** {f.get('email') or '—'} · {f.get('telefone') or '—'}  \n"
+                f"**Sócios/responsáveis:** {len(f.get('socios') or [])} (nomes mascarados na própria fonte)")
+    linhas = f.get("linhasFornecimento") or []
+    if linhas:
+        with st.expander(f"Linhas de fornecimento cadastradas ({len(linhas)})"):
+            for l in linhas:
+                cod = l.get("codigoCatmat") or l.get("codigoCatser") or ""
+                st.markdown(f"- `{cod}` {' '.join((l.get('descricao') or '').split()).capitalize()}")
+    st.caption(f"Fonte: SICAF / dados abertos do Compras.gov.br. Mais detalhes no "
+               f"[Portal da Transparência](https://portaldatransparencia.gov.br/pessoa-juridica/{cnpj}).")
+
+
 def _doc(cnpj: str) -> str:
     """CNPJ formatado; CPF (pessoa física) mascarado: é dado pessoal mesmo sendo público."""
     d = "".join(ch for ch in str(cnpj) if ch.isdigit())
@@ -301,6 +346,20 @@ with aba_mercado:
                            "recentes ficam incompletos. Sem recorte por região. Guardamos os 30 maiores fornecedores "
                            "de cada categoria por mês; os demais entram no total, mas não no ranking."
                            + (" O filtro de região não se aplica a esta parte." if regioes else ""))
+
+                # detalhes do fornecedor: consulta o SICAF na hora (CPF fica de fora: dado pessoal)
+                so_cnpj = forn[forn["cnpj"].str.fullmatch(r"\d{14}")]
+                if not so_cnpj.empty:
+                    por_rotulo = {f"{(n or '?')[:60]} · {_doc(c)}": c
+                                  for c, n in zip(so_cnpj["cnpj"], so_cnpj["fornecedor"])}
+                    s1, s2 = st.columns([4, 1])
+                    alvo = por_rotulo[s1.selectbox("Fornecedor", list(por_rotulo), label_visibility="collapsed")]
+                    if s2.button("🔎 Ver detalhes", use_container_width=True):
+                        st.session_state["fornecedor_aberto"] = alvo
+                    aberto = st.session_state.get("fornecedor_aberto")
+                    if aberto and aberto == alvo:        # some quando troca o fornecedor na lista
+                        with st.container(border=True), st.spinner("Consultando o cadastro (SICAF)…"):
+                            mostrar_fornecedor(aberto)
             else:
                 st.caption("Ainda sem itens homologados para este recorte.")
 
