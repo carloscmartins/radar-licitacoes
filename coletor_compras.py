@@ -22,9 +22,14 @@ import requests
 API = "https://dadosabertos.compras.gov.br"
 ITENS = "/modulo-contratacoes/2_consultarItensContratacoes_PNCP_14133"
 BRT = ZoneInfo("America/Sao_Paulo")
-# Valor estimado acima disto é quase sempre erro de digitação (ex.: quantidade no campo de valor) e
-# sozinho distorce o total de uma categoria inteira. O item continua contado em "itens".
-VALOR_MAX_ITEM = 500_000_000
+# Valor ESTIMADO acima disto sai da soma (o item continua contado em "itens"). Achados em mar/2025:
+# carro-pipa com R$ 36 milhões por m³ (total no campo do unitário), dezenas de contratações do Exército
+# repetindo a estimativa do programa inteiro (R$ 262 mi cada), água e esgoto com R$ 10,5 bi num item.
+# Só o grupo "distribuição de água" somava R$ 41 bi de R$ 79 bi do mês. O log lista os descartados.
+VALOR_MAX_ITEM = 100_000_000
+# Valor HOMOLOGADO (resultado da disputa) é mais confiável: teto maior, só contra erro grosseiro.
+# Ex. real: medicamento da Novartis homologado em R$ 346 mi.
+VALOR_MAX_RESULTADO = 500_000_000
 PASSADAS = (400, 300)   # tamanhos de página das duas passadas por dia (ver itens_do_mes)
 TOP_VENCEDORES = 30     # fornecedores guardados por categoria e mês (o resto vira "Demais fornecedores")
 DEMAIS = "DEMAIS"       # cnpj da linha que soma os fornecedores fora do top
@@ -146,6 +151,7 @@ def agregar_mes(ano, mes, uf, material, servico):
     # no mesmo registro que tem a categoria — sem chamada extra à API de resultados
     venc = defaultdict(lambda: {"nome": None, "itens": 0, "valor": 0.0, "compras": set()})
     n = descartados = 0
+    acima = []                            # para o log: itens com valor estimado acima do teto
     sem_codigo = []                       # para o log: itens sem classe/grupo no catálogo
     stats = {"recebidos": 0, "extras": 0}
     for it in itens_do_mes(ano, mes, stats):
@@ -158,13 +164,14 @@ def agregar_mes(ano, mes, uf, material, servico):
         v = it.get("valorTotal") or 0
         if v > VALOR_MAX_ITEM:
             descartados += 1
+            acima.append((v, it.get("idContratacaoPNCP"), it.get("descricaoResumida") or ""))
         else:
             a["valor_estimado"] += v
             if cn is None:
                 sem_codigo.append((v, it.get("descricaoResumida") or ""))
         fornecedor = it.get("codFornecedor")
         vr = it.get("valorTotalResultado") or 0
-        if fornecedor and 0 < vr <= VALOR_MAX_ITEM:
+        if fornecedor and 0 < vr <= VALOR_MAX_RESULTADO:
             b = venc[(tipo, cc, str(fornecedor))]
             b["nome"] = b["nome"] or " ".join((it.get("nomeFornecedor") or "").split())
             b["itens"] += 1
@@ -181,6 +188,11 @@ def agregar_mes(ano, mes, uf, material, servico):
           f"{len(sem_codigo)} itens sem categoria = {100 * v_sem / total:.0f}% do valor)", flush=True)
     for v, desc in sorted(sem_codigo, reverse=True)[:3]:
         print(f"    sem categoria: R$ {v:,.0f} | {desc[:80]}", flush=True)
+    if acima:
+        print(f"    fora da soma (> R$ {VALOR_MAX_ITEM:,.0f}): {len(acima)} itens, "
+              f"R$ {sum(v for v, _, _ in acima) / 1e9:,.1f} bi; os maiores:", flush=True)
+        for v, pncp, desc in sorted(acima, key=lambda x: -x[0])[:5]:
+            print(f"      R$ {v / 1e6:,.0f} mi | {pncp} | {desc[:70]}", flush=True)
     vencedores = top_vencedores(venc, ini.isoformat())
     homologado = sum(b["itens"] for b in venc.values())
     print(f"    vencedores: {homologado} itens homologados, {len({k[2] for k in venc})} fornecedores "

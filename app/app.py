@@ -218,8 +218,11 @@ with aba_mercado:
         de, ate = pd.Timestamp(de + "-01").date(), pd.Timestamp(ate + "-01").date()
         regioes = c2.multiselect("Região", ["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"])
         tipo = c3.radio("Tipo", ["Tudo", "Material", "Serviço"], horizontal=True)
-        rotulo = c4.radio("Medir por", list(MEDIDAS), help="'Licitações com o item' conta em quantas "
-                          "licitações a categoria aparece (uma licitação pode ter várias categorias).")
+        # abre em "Itens": a contagem não é distorcida por valor estimado digitado errado (ver VALOR_MAX_ITEM
+        # no coletor); o valor fica a um clique
+        rotulo = c4.radio("Medir por", list(MEDIDAS), index=1,
+                          help="Valor estimado tem erros de cadastro na origem (itens acima de R$ 100 mi ficam fora "
+                               "da soma). 'Licitações com o item' conta em quantas licitações a categoria aparece.")
         col = MEDIDAS[rotulo]
 
         m = mercado[(mercado["mes"].dt.date >= de) & (mercado["mes"].dt.date <= ate)]
@@ -266,16 +269,19 @@ with aba_mercado:
             if escolha != "Todas":
                 v = v[v["categoria"] == escolha]
             total_h = v["valor_homologado"].sum()
-            forn = (v[v["cnpj"] != DEMAIS]
-                    .groupby("cnpj", as_index=False)
-                    .agg(fornecedor=("fornecedor", "first"), itens=("itens", "sum"),
-                         licitacoes=("compras", "sum"), valor_homologado=("valor_homologado", "sum"))
-                    .nlargest(10, "valor_homologado"))
+            todos = (v[v["cnpj"] != DEMAIS]
+                     .groupby("cnpj", as_index=False)
+                     .agg(fornecedor=("fornecedor", "first"), itens=("itens", "sum"),
+                          licitacoes=("compras", "sum"), valor_homologado=("valor_homologado", "sum")))
+            # valor mostra os contratos grandes; itens ganhos mostra quem vende com frequência
+            ordem = st.radio("Ordenar fornecedores por", ["Valor homologado", "Itens ganhos"], horizontal=True)
+            col_ordem = "valor_homologado" if ordem == "Valor homologado" else "itens"
+            forn = todos.nlargest(10, col_ordem)
             if total_h > 0 and not forn.empty:
                 forn["documento"] = forn["cnpj"].map(_doc)
                 # nome + documento no eixo: dois fornecedores com o mesmo nome não viram uma barra só
                 forn["rotulo"] = [f"{(f or '?')[:34]} · {d[-8:]}" for f, d in zip(forn["fornecedor"], forn["documento"])]
-                top3 = 100 * forn["valor_homologado"].head(3).sum() / total_h
+                top3 = 100 * todos["valor_homologado"].nlargest(3).sum() / total_h   # concentração é sempre por valor
                 h1, h2, h3 = st.columns(3)
                 h1.metric("Valor homologado", brl(total_h))
                 h2.metric("Os 3 maiores ficam com", f"{top3:.0f}%",
@@ -283,8 +289,8 @@ with aba_mercado:
                 n_forn = int(v.loc[v["cnpj"] != DEMAIS, "cnpj"].nunique() + v.loc[v["cnpj"] == DEMAIS, "fornecedores"].sum())
                 h3.metric("Fornecedores (aprox.)", f"{n_forn:,}".replace(",", "."),
                           help="Soma por mês: quem vendeu em vários meses conta mais de uma vez entre os 'demais'.")
-                st.plotly_chart(_barras(forn, "rotulo", "valor_homologado", "Valor homologado (R$)",
-                                        "Top 10 fornecedores por valor homologado"), use_container_width=True)
+                st.plotly_chart(_barras(forn, "rotulo", col_ordem, ordem + (" (R$)" if col_ordem != "itens" else ""),
+                                        f"Top 10 fornecedores por {ordem.lower()}"), use_container_width=True)
                 st.dataframe(
                     forn[["documento", "fornecedor", "itens", "licitacoes", "valor_homologado"]],
                     use_container_width=True, hide_index=True,
